@@ -1,98 +1,108 @@
+<div align="center">
+
 # transcribe-music
 
-A fast, lean, local-first Python CLI and SDK that converts **digital symbolic music scores** (primary source of truth) — or **sheet music PDFs** as an OMR fallback — into validated **MusicXML** enriched with **chord symbols (`<harmony>`), guitar TAB (`<string>`, `<fret>`), and ergonomic fingerings (`<fingering>`)** for:
+**Fast, local-first CLI & Python SDK to convert digital scores (or PDF sheet music) into validated MusicXML with chords, guitar TAB, and fingerings.**
 
-- **Piano** (Grand Staff RH/LH splitting or native 2-staff preservation + O(N) Viterbi fingering solver)
-- **Guitar** (Treble `8vb` written-pitch normalization, custom tunings/capos, locked-TAB or 24-fret Viterbi solver, power/sus chords, and `notation|tab|both` MusicXML export)
-- **Violin** (4-string Viterbi position solver)
-- **Cello** (Preserves Bass/Tenor/Treble clefs + 4-string closed/extended/thumb `T` solver)
+![Python](https://img.shields.io/badge/Python-%3E%3D3.14-3776AB?style=flat&logo=python&logoColor=white)
+![uv](https://img.shields.io/badge/uv-managed-DE5FE9?style=flat&logo=uv&logoColor=white)
+![music21](https://img.shields.io/badge/music21-10.5.2-EE4C2C?style=flat)
+![SQLite](https://img.shields.io/badge/SQLite-catalog-0EA5E9?style=flat&logo=sqlite&logoColor=white)
+![Platform](https://img.shields.io/badge/macOS-arm64-0D9488?style=flat&logo=apple&logoColor=white)
+![License](https://img.shields.io/badge/License-BSD--3--Clause-2563EB?style=flat)
 
-Powered by **`uv`**, **`music21`**, and the Python standard library (**`sqlite3`**, **`dataclasses`**, **`argparse`**, **`urllib`**), with optional extras for **`pymupdf`** and **`pyguitarpro`**.
-
----
-
-## Supported Input Formats
-
-### 1. Digital Symbolic Files (Primary — 99–100% Note Fidelity, < 0.5s)
-- **MusicXML**: `.musicxml`, `.xml`, `.mxl`
-- **MIDI**: `.mid`, `.midi` (quantized cleanly + auto-split Piano Grand Staff)
-- **Humdrum / MEI / ABC** (native `music21` parsers): `.krn`, `.mei`, `.abc`
-- **Guitar Pro**: `.gp3`, `.gp4`, `.gp5` (via optional `gp` extra: `pyguitarpro`); `.gp` GP7/8 and `.gpx` GP6 (native stdlib GPIF XML parser with MuseScore fallback)
-- **ASCII Guitar Tabs**: `.tab` (and `.txt` local conversion)
-- **MuseScore & Capella**: `.mscz`, `.mscx`, `.cap` (via MuseScore Studio CLI); `.capx` (native `music21` XML parser with MuseScore fallback)
-- **LilyPond**: `.ly` (via `python-ly` pure-parser `ly` CLI when installed)
-
-**Built-in Fast Score Catalogs (`transcribe-music search`):**
-- **MusicXML & Guitar Corpora**: **OpenScore Orchestra** (`MarkGotham/Hauptstimme`), **OpenScore Lieder**, **OpenScore StringQuartets**, **When-in-Rome** (`.mxl`), **GP Classical Guitar** (`.gp5`/`.gpx`/`.mid`), optional local **PDMX** (254k+ public-domain MusicXML/MIDI scores via SQLite), and optional local/Zenodo **DadaGP** Guitar Pro SQLite catalog.
-- **Local Symbolic Corpus**: **`music21` Corpus** (`.mxl`, `.xml`, `.krn`).
-
-### 2. Sheet Music PDFs (Fallback OMR)
-- **`.pdf`**: Auto-selects **Audiveris CLI** (preferred for classical solo parts with Bass/Tenor/Treble C-clef shifts) when installed, or falls back to rasterizing with `pymupdf` (optional `pdf` extra) and running a single batched **`homr`** Vision Transformer pass via `uvx` Python 3.14 (`--omr-backend auto|audiveris|homr`). Best accuracy on clean solo instrument parts rather than full orchestral conductor scores.
+</div>
 
 ---
+
+## Supported Instruments
+
+| Instrument | Capabilities |
+| :--- | :--- |
+| **Piano** | Preserves 2-staff scores or splits single-track MIDI into Grand Staff (`RH`/`LH`) + O(N) Viterbi fingerings |
+| **Guitar** | Treble `8vb` normalization, custom tunings/capos, locked-TAB or 24-fret Viterbi solver, power/sus chords, `notation` / `tab` / `both` export |
+| **Violin** | 4-string Viterbi position and fingering solver |
+| **Cello** | Preserves Bass/Tenor/Treble clefs + 4-string closed, extended, and thumb (`T`) fingering solver |
 
 ## Quickstart
 
-Requires **uv** (Python `3.14` managed automatically via `.python-version`).
+Requires **[uv](https://docs.astral.sh/uv/)** (Python `3.14` is managed automatically via `.python-version`).
 
 ```bash
-# Core CLI + SDK (MusicXML, MIDI, Humdrum/MEI/ABC, native GP6/7/8 .gpx/.gp, ASCII .tab, Capella .capx)
-uv sync
-
-# Optional extras: PDF OMR (pymupdf), GP3-5 (pyguitarpro)
-uv sync --extra pdf
-uv sync --extra gp
-uv sync --all-extras
+uv sync                 # Core CLI + SDK (MusicXML, MIDI, Humdrum/MEI/ABC, GP6/7/8, .tab, .capx)
+uv sync --all-extras    # Optional extras: PDF OMR (--extra pdf) and GP3–5 (--extra gp)
 ```
 
-### CLI Usage
+Search a built-in catalog, inspect parts, and convert to enriched MusicXML:
 
 ```bash
-# 1. Search fast symbolic catalogs (MusicXML or GP TAB with --instrument guitar), show top 5, and download
-uv run transcribe-music search "Moonlight Sonata"
-uv run transcribe-music search "Asturias" --instrument guitar --guitar-staff both
-# Or download selection #1 and enrich immediately for piano (add --include-unsynced for un-archived PDMX rows):
+# Search catalogs, download #1, and convert immediately
 uv run transcribe-music search "Moonlight Sonata" --select 1 --instrument piano
 
-# Optional: sync the 254k-score PDMX SQLite catalog (Zenodo 15571083)
-uv run transcribe-music pdmx sync --with-mid   # or --with-mxl for full .mxl archive
-uv run transcribe-music pdmx status
+# Inspect parts, clefs, and guitar tuning/capo metadata
+uv run transcribe-music inspect haydn_cello_concerto.mxl
 
-# Optional: index a local DadaGP / Guitar Pro folder or Zenodo record (using ZENODO_TOKEN) into SQLite
+# Convert any score with automatic soloist part selection
+uv run transcribe-music convert haydn_cello_concerto.mxl -i cello -o haydn_cello.musicxml
+```
+
+## Common CLI Options
+
+```bash
+# Guitar Pro / ASCII tab -> linked standard notation + 6-line TAB
+uv run transcribe-music convert song.gp5 -i guitar --guitar-staff both -o song_guitar.musicxml
+
+# Custom chord window (beats), Roman numeral analysis, or triads only
+uv run transcribe-music convert chopin.mxl -i piano --chord-window 1.0 --roman-numerals -o chopin_out.musicxml
+uv run transcribe-music convert bach_wtc1.mxl -i piano --chord-window 4.0 --no-slash-chords -o wtc1.musicxml
+
+# Target a specific part by name or 1-based index
+uv run transcribe-music convert suite.mid -i cello --part "Solo Cello" -o solo_cello.musicxml
+
+# Fallback PDF OMR (prefers Audiveris CLI if installed, else batched homr via --extra pdf)
+uv run transcribe-music convert solo_part.pdf -i cello --omr-backend auto -o cello_from_pdf.musicxml
+```
+
+<details>
+<summary><strong>Optional Catalogs & Cache Commands</strong> (PDMX, DadaGP, SQLite cache)</summary>
+
+```bash
+# Search Guitar Pro tabs and export linked notation + TAB
+uv run transcribe-music search "Asturias" -i guitar --guitar-staff both
+
+# Sync the 254k-score PDMX SQLite catalog (Zenodo 15571083)
+uv run transcribe-music pdmx sync --with-mid   # or --with-mxl for the full .mxl archive
+uv run transcribe-music pdmx status
+# Pass --include-unsynced to search un-archived PDMX rows
+
+# Index a local DadaGP / Guitar Pro folder or Zenodo record (uses ZENODO_TOKEN if restricted)
 uv run transcribe-music dadagp sync --gp-dir /path/to/guitar_tabs
 uv run transcribe-music dadagp status
 
-# 2. Inspect parts/tracks inside a multi-part digital score (including guitar tuning/capo)
-uv run transcribe-music inspect haydn_cello_concerto.mxl
-
-# 3. Convert any digital score (or fallback PDF) with automatic part selection
-uv run transcribe-music convert haydn_cello_concerto.mxl \
-  --instrument cello -o haydn_cello_fingered.musicxml
-
-# 3b. Customize chord recognition window (beats), slash chords, and Roman numerals
-uv run transcribe-music convert chopin_prelude.mxl \
-  --instrument piano --chord-window 1.0 --roman-numerals -o chopin_analyzed.musicxml
-uv run transcribe-music convert bach_wtc1.mxl \
-  --instrument piano --chord-window 4.0 --no-slash-chords -o wtc1_triads.musicxml
-
-# 4. Override part selection explicitly by part number or name
-uv run transcribe-music convert suite_or_sonata.mid \
-  --instrument cello --part "Solo Cello" -o solo_cello.musicxml
-
-# 5. Guitar Pro (.gp/.gp5) or ASCII (.tab) -> linked Notation + 6-line TAB MusicXML
-uv run transcribe-music convert song.gp5 \
-  --instrument guitar --guitar-staff both -o song_guitar.musicxml
-
-# 6. Sheet music PDF fallback (Audiveris CLI when installed, else batched homr OMR via --extra pdf)
-uv run transcribe-music convert solo_cello_part.pdf \
-  --instrument cello --omr-backend auto -o cello_from_pdf.musicxml
-
-# 7. Inspect or clear the SQLite cache (and cached artifacts)
+# Inspect or clear the SQLite conversion cache (use --no-cache to bypass)
 uv run transcribe-music cache list
 uv run transcribe-music cache clear
 ```
 
-### Python SDK Usage
+</details>
+
+## Supported Formats
+
+Digital symbolic files are the primary source of truth (99–100% note fidelity in < 0.5s); PDFs serve as a clean-solo OMR fallback.
+
+| Format | Extensions | Notes |
+| :--- | :--- | :--- |
+| **MusicXML** *(Primary)* | `.musicxml`, `.xml`, `.mxl` | Native parsing, highest fidelity |
+| **MIDI** | `.mid`, `.midi` | Quantized + automatic Piano Grand Staff splitting |
+| **Humdrum / MEI / ABC** | `.krn`, `.mei`, `.abc` | Native `music21` parsers |
+| **Guitar Pro** | `.gp3`–`.gp5`, `.gpx`, `.gp` | `.gp`/`.gpx` native GPIF XML (+ MuseScore fallback); `.gp3`–`.gp5` via `--extra gp` |
+| **ASCII Guitar Tab** | `.tab` *(and `.txt` locally)* | Native tab parser |
+| **MuseScore / Capella / LilyPond** | `.mscz`, `.mscx`, `.cap`, `.capx`, `.ly` | `.capx` via `music21` (+ MuseScore fallback); others via MuseScore Studio CLI or `ly` (`python-ly`) |
+| **PDF** *(Fallback OMR)* | `.pdf` | Auto-selects Audiveris CLI or `pymupdf` (`--extra pdf`) + batched `homr` via `uvx` |
+
+> **Built-in `search` catalogs:** OpenScore (Orchestra, Lieder, StringQuartets), When-in-Rome, GP Classical Guitar, `music21` Corpus, plus optional local PDMX & DadaGP SQLite catalogs.
+
+## Python SDK
 
 ```python
 from transcribe_music import Instrument, convert_music, inspect_score
@@ -100,26 +110,25 @@ from transcribe_music import Instrument, convert_music, inspect_score
 inspection = inspect_score("haydn_cello_concerto.mxl")
 print([(p.index, p.name, p.measure_count) for p in inspection.parts])
 
-res = convert_music(
+result = convert_music(
     input_path="haydn_cello_concerto.mxl",
     instrument=Instrument.CELLO,
     output_path="out/haydn_cello.musicxml",
 )
-print(res.musicxml_path, res.selected_part, res.note_count, res.chord_count, res.fingering_count)
+print(result.musicxml_path, result.selected_part, result.note_count, result.chord_count, result.fingering_count)
 ```
 
----
+<details>
+<summary><strong>Architecture & Security Highlights</strong></summary>
 
-## Architecture Highlights
+- **Ensemble-Aware Harmony**: Isolates the requested solo part while computing harmonic chroma across the full ensemble so solo parts inherit accurate `<harmony>` symbols.
+- **Validated Atomic Export**: Preserves key/time signatures and clef changes while enforcing strict bar-duration integrity before atomically writing MusicXML.
+- **Pure-Python Enrichment**: Pitch-class Viterbi HMM chord recognition and O(N) instrument fingering solvers with zero `numpy` dependency.
+- **Hardened I/O & Storage**: Content-addressed SQLite job cache (`catalog.sqlite`), public-HTTPS-only SSRF/redirect checks, Expat DTD/entity rejection, and bounded archive extraction.
 
-1. **Digital-First Multi-Part Selection**: Isolates the target soloist part from full ensemble scores (or splits single-track Piano MIDI into Grand Staff `RH` + `LH`) while computing harmonic chroma from the **full ensemble** so solo parts inherit accurate accompaniment `<harmony>` chords.
-2. **Atomic MusicXML Normalization & Strict Validation**: Preserves authored measures, key/time signatures, and clef transitions (e.g., Cello Bass/Tenor/Treble) while enforcing strict bar-duration integrity (zero duplicate whole-bar rests or overfull measures) before atomically replacing the target file.
-3. **Pure-Symbolic Enrichment**:
-   - **Chords (`<harmony>`)**: Pure-Python symbolic pitch-class Viterbi HMM (zero `numpy` dependency).
-   - **Fingerings (`<technical><fingering>`)**: Unified O(N) Viterbi solvers for Piano, Guitar (`<string>` + `<fret>`), Violin, and Cello (including thumb position `T`).
-4. **SQLite Catalog & Security Guards (`catalog.sqlite`)**: Content-addressed canonical job caching queryable via `transcribe-music cache list` (`--no-cache` bypasses the database), alongside public-HTTPS-only SSRF/redirect checks, Expat DTD/entity rejection, bounded ZIP/tar extraction, and atomic SQLite/MusicXML writes.
+</details>
 
-## Development & Testing
+## Development
 
 ```bash
 uv run pytest
