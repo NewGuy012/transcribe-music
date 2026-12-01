@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="docs/images/logo.png" alt="transcribe-music logo" width="112" />
+
 # transcribe-music
 
 **Fast, local-first CLI & Python SDK to convert digital scores (or PDF sheet music) into validated MusicXML with chords, guitar TAB, and fingerings.**
@@ -10,6 +12,10 @@
 ![SQLite](https://img.shields.io/badge/SQLite-catalog-0EA5E9?style=flat&logo=sqlite&logoColor=white)
 ![Platform](https://img.shields.io/badge/macOS-arm64-0D9488?style=flat&logo=apple&logoColor=white)
 ![License](https://img.shields.io/badge/License-BSD--3--Clause-2563EB?style=flat)
+
+<br>
+
+<img src="docs/images/banner.png" alt="Digital sheet music, MIDI piano-roll, and guitar TAB transformed into enriched MusicXML" width="820" />
 
 </div>
 
@@ -23,6 +29,14 @@
 | **Guitar** | Treble `8vb` normalization, custom tunings/capos, locked-TAB or 24-fret Viterbi solver, power/sus chords, `notation` / `tab` / `both` export |
 | **Violin** | 4-string Viterbi position and fingering solver |
 | **Cello** | Preserves Bass/Tenor/Treble clefs + 4-string closed, extended, and thumb (`T`) fingering solver |
+
+## Output Preview
+
+<div align="center">
+  <img src="docs/images/screenshot.png" alt="transcribe-music CLI output and MuseScore 4 rendered Guitar TAB and Piano Grand Staff scores" width="840" />
+  <br>
+  <sub>Real CLI runs on <code>tarrega_lagrima.gp3</code> (0.10s) and <code>bach_wtc1_prelude_01_c_major.mxl</code> (0.23s) rendered in MuseScore 4 with <code>&lt;harmony&gt;</code> chords, linked 6-line TAB, and Viterbi fingerings.</sub>
+</div>
 
 ## Quickstart
 
