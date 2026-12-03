@@ -6,11 +6,10 @@
 
 **Fast, local-first CLI & Python SDK to convert digital scores (or PDF sheet music) into validated MusicXML with chords, guitar TAB, and fingerings.**
 
-![Python](https://img.shields.io/badge/Python-%3E%3D3.14-3776AB?style=flat&logo=python&logoColor=white)
+![Python](https://img.shields.io/badge/Python-%3E%3D3.12-3776AB?style=flat&logo=python&logoColor=white)
 ![uv](https://img.shields.io/badge/uv-managed-DE5FE9?style=flat&logo=uv&logoColor=white)
 ![music21](https://img.shields.io/badge/music21-10.5.2-EE4C2C?style=flat)
 ![SQLite](https://img.shields.io/badge/SQLite-catalog-0EA5E9?style=flat&logo=sqlite&logoColor=white)
-![Platform](https://img.shields.io/badge/macOS-arm64-0D9488?style=flat&logo=apple&logoColor=white)
 ![License](https://img.shields.io/badge/License-BSD--3--Clause-2563EB?style=flat)
 
 <br>
@@ -26,8 +25,10 @@
 | Instrument | Capabilities |
 | :--- | :--- |
 | **Piano** | Preserves 2-staff scores or splits single-track MIDI into Grand Staff (`RH`/`LH`) + O(N) Viterbi fingerings |
-| **Guitar** | Treble `8vb` normalization, custom tunings/capos, locked-TAB or 24-fret Viterbi solver, power/sus chords, `notation` / `tab` / `both` export |
+| **Guitar** | Treble `8vb` normalization, custom tunings/`--capo auto`, locked-TAB or 24-fret Viterbi solver, power/sus chords, `notation` / `tab` / `both` export |
+| **Bass** | Bass `8vb` normalization, 4/5-string presets (`standard`, `drop-d`, `5-string`), locked-TAB or Viterbi solver, `notation` / `tab` / `both` export |
 | **Violin** | 4-string Viterbi position and fingering solver |
+| **Viola** | Alto clef normalization + 4-string Viterbi position and fingering solver (`C3–A4`) |
 | **Cello** | Preserves Bass/Tenor/Treble clefs + 4-string closed, extended, and thumb (`T`) fingering solver |
 
 ## Output Preview
@@ -40,7 +41,7 @@
 
 ## Quickstart
 
-Requires **[uv](https://docs.astral.sh/uv/)** (Python `3.14` is managed automatically via `.python-version`).
+Requires **[uv](https://docs.astral.sh/uv/)** (Python `>= 3.12`; `.python-version` targets `3.14` locally).
 
 ```bash
 uv sync                 # Core CLI + SDK (MusicXML, MIDI, Humdrum/MEI/ABC, GP6/7/8, .tab, .capx)
@@ -63,12 +64,18 @@ uv run transcribe-music convert haydn_cello_concerto.mxl -i cello -o haydn_cello
 ## Common CLI Options
 
 ```bash
-# Guitar Pro / ASCII tab -> linked standard notation + 6-line TAB
-uv run transcribe-music convert song.gp5 -i guitar --guitar-staff both -o song_guitar.musicxml
+# Guitar Pro / ASCII tab -> compressed .mxl with linked notation + TAB & auto-capo
+uv run transcribe-music convert song.gp5 -i guitar --staff-mode both --capo auto -o song_guitar.mxl
 
-# Custom chord window (beats), Roman numeral analysis, or triads only
-uv run transcribe-music convert chopin.mxl -i piano --chord-window 1.0 --roman-numerals -o chopin_out.musicxml
-uv run transcribe-music convert bach_wtc1.mxl -i piano --chord-window 4.0 --no-slash-chords -o wtc1.musicxml
+# Bass 4-string / 5-string tab with custom tuning + PDF render via MuseScore Studio CLI
+uv run transcribe-music convert song.gp5 -i bass --tuning drop-d --staff-mode both --render pdf -o bass.musicxml
+
+# Slice measures, transpose to a target key, and shift octaves if out of range
+uv run transcribe-music convert piece.mxl -i viola --measures 1-16 --key G --fit-range -o viola_excerpt.musicxml
+
+# Meter-aligned chord window (bar | half-bar | beat | beats), Roman numerals, or JSON output
+uv run transcribe-music convert chopin.mxl -i piano --chord-window bar --roman-numerals -o chopin_out.musicxml
+uv run transcribe-music convert bach_wtc1.mxl -i piano --chord-window 4.0 --no-slash-chords --json -o wtc1.musicxml
 
 # Target a specific part by name or 1-based index
 uv run transcribe-music convert suite.mid -i cello --part "Solo Cello" -o solo_cello.musicxml

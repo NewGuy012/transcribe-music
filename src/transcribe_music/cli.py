@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import json
 import math
 from collections.abc import Sequence
+from dataclasses import asdict
 from enum import Enum
 from pathlib import Path
 
@@ -17,9 +19,11 @@ from transcribe_music.ingest.gp_catalog import (
 from transcribe_music.ingest.pdmx import PdmxStatus, get_pdmx_status, sync_pdmx
 from transcribe_music.ingest.search import download_score_result, search_digital_scores
 from transcribe_music.models import (
+    ChordWindowMode,
     GuitarStaffMode,
     Instrument,
     OmrBackend,
+    RenderFormat,
     ScoreSearchResult,
     TranscriptionConfig,
     TranscriptionResult,
@@ -56,6 +60,10 @@ def _print_result(res: TranscriptionResult) -> None:
         rows.append(("Backend", res.backend))
     if res.selected_part:
         rows.append(("Selected Part", res.selected_part))
+    if res.selected_capo is not None:
+        rows.append(("Capo", f"Fret {res.selected_capo}"))
+    if res.rendered_path is not None:
+        rows.append(("Rendered Output", str(res.rendered_path)))
     rows.extend(
         [
             ("Cache Hit", "Yes" if res.cached else "No"),
@@ -156,6 +164,38 @@ def _positive_float(raw: str) -> float:
     return val
 
 
+def _chord_window_spec(raw: str) -> tuple[float, ChordWindowMode]:
+    low = raw.strip().lower().replace("_", "-")
+    if low in {"bar", "half-bar", "beat"}:
+        return 2.0, ChordWindowMode(low)
+    return _positive_float(raw), ChordWindowMode.FIXED
+
+
+def _measure_range(raw: str) -> tuple[int, int]:
+    parts = raw.strip().split("-", 1)
+    try:
+        if len(parts) == 1:
+            num = int(parts[0])
+            if num < 1:
+                raise ValueError
+            return (num, num)
+        start, end = int(parts[0]), int(parts[1])
+        if start < 1 or end < start:
+            raise ValueError
+        return (start, end)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(
+            f"expected measure number or START-END range (e.g. '1-16' or '8'), got {raw!r}"
+        ) from exc
+
+
+def _capo_spec(raw: str) -> int | str:
+    low = raw.strip().lower()
+    if low == "auto":
+        return "auto"
+    return _bounded_int(0, 12)(raw)
+
+
 def _enum_choices(enum_cls: type[Enum]) -> list[str]:
     return [m.value for m in enum_cls]
 
@@ -172,6 +212,8 @@ def _add_cache_dir_arg(parser: argparse.ArgumentParser) -> None:
 def _add_guitar_staff_arg(parser: argparse.ArgumentParser, help_text: str) -> None:
     parser.add_argument(
         "--guitar-staff",
+        "--staff-mode",
+        dest="guitar_staff",
         choices=_enum_choices(GuitarStaffMode),
         default=GuitarStaffMode.NOTATION.value,
         help=help_text,
@@ -180,13 +222,15 @@ def _add_guitar_staff_arg(parser: argparse.ArgumentParser, help_text: str) -> No
 
 def _cmd_convert(args: argparse.Namespace) -> int:
     inst = Instrument(args.instrument)
+    chord_window_beats, chord_window_mode = args.chord_window
     cfg = TranscriptionConfig(
         instrument=inst,
         part=args.part,
         title=args.title,
         composer=args.composer,
         enrich_chords=args.chords,
-        chord_window_beats=args.chord_window,
+        chord_window_beats=chord_window_beats,
+        chord_window_mode=chord_window_mode,
         include_slash_chords=args.slash_chords,
         roman_numerals=args.roman_numerals,
         enrich_fingering=args.fingering,
@@ -194,18 +238,31 @@ def _cmd_convert(args: argparse.Namespace) -> int:
         preserve_existing_fingering=args.preserve_fingering,
         preserve_existing_tab=args.preserve_tab,
         guitar_staff=GuitarStaffMode(args.guitar_staff),
+        transpose_semitones=args.transpose,
+        target_key=args.key,
+        measures=args.measures,
+        fit_range=args.fit_range,
+        tuning=args.tuning,
+        capo=args.capo,
+        render_format=RenderFormat(args.render) if args.render else None,
         use_cache=args.cache,
         cache_dir=args.cache_dir,
         pdf_dpi=args.dpi,
         omr_backend=OmrBackend(args.omr_backend),
     )
     res = convert_music(input_path=args.input_file, instrument=inst, output_path=args.output, config=cfg)
-    _print_result(res)
+    if args.json:
+        print(json.dumps(asdict(res), default=str, indent=2))
+    else:
+        _print_result(res)
     return 0
 
 
 def _cmd_inspect(args: argparse.Namespace) -> int:
     info = inspect_digital_score(args.score_file)
+    if args.json:
+        print(json.dumps(asdict(info), default=str, indent=2))
+        return 0
     show_guitar_meta = any(p.tuning or p.capo for p in info.parts)
     headers = ["#", "Part", "Instrument", "GM", "Clef", "Bars", "Notes", "Range"]
     if show_guitar_meta:
@@ -250,11 +307,19 @@ def _cmd_search(args: argparse.Namespace, parser: argparse.ArgumentParser) -> in
         include_remote=not args.offline,
         cache_dir=args.cache_dir,
     )
-    if not results:
-        print(f"No matching digital scores found for {args.query!r}.")
+    if args.json and args.select is None:
+        print(json.dumps([asdict(r) for r in results], default=str, indent=2))
         return 0
 
-    _print_search_results(args.query, results)
+    if not results:
+        if args.json:
+            print(json.dumps({"query": args.query, "selected": None, "downloaded_path": None, "result": None}))
+        else:
+            print(f"No matching digital scores found for {args.query!r}.")
+        return 0
+
+    if not args.json:
+        _print_search_results(args.query, results)
 
     if args.select is not None:
         if not (1 <= args.select <= len(results)):
@@ -276,8 +341,8 @@ def _cmd_search(args: argparse.Namespace, parser: argparse.ArgumentParser) -> in
 
     chosen = results[chosen_idx - 1]
     saved_path = download_score_result(chosen, output_path=args.output, download_dir=args.download_dir)
-    print(f"Downloaded: {saved_path} ({chosen.format_ext.lstrip('.').upper()} from {chosen.source})")
 
+    res: TranscriptionResult | None = None
     if inst is not None:
         cfg = TranscriptionConfig(
             instrument=inst,
@@ -285,6 +350,19 @@ def _cmd_search(args: argparse.Namespace, parser: argparse.ArgumentParser) -> in
             cache_dir=args.cache_dir,
         )
         res = convert_music(input_path=saved_path, instrument=inst, config=cfg)
+
+    if args.json:
+        payload: dict[str, object] = {
+            "query": args.query,
+            "selected": asdict(chosen),
+            "downloaded_path": str(saved_path),
+            "result": asdict(res) if res is not None else None,
+        }
+        print(json.dumps(payload, default=str, indent=2))
+        return 0
+
+    print(f"Downloaded: {saved_path} ({chosen.format_ext.lstrip('.').upper()} from {chosen.source})")
+    if res is not None:
         _print_result(res)
     else:
         suggested = "guitar" if chosen.format_ext in GUITAR_TAB_EXTENSIONS else "piano"
@@ -351,9 +429,30 @@ def _build_parser() -> argparse.ArgumentParser:
     p_conv.add_argument(
         "--instrument", "-i", required=True, choices=_enum_choices(Instrument), help="Target instrument."
     )
-    p_conv.add_argument("--output", "-o", type=Path, default=None, help="Output .musicxml path.")
+    p_conv.add_argument(
+        "--output", "-o", type=Path, default=None, help="Output .musicxml or .mxl path."
+    )
     p_conv.add_argument(
         "--part", "-p", default=None, help="Part number (1-based) or name filter (e.g. 'cello' or '1,2')."
+    )
+    p_conv.add_argument(
+        "--measures", default=None, type=_measure_range, help="Measure slice START-END or N (e.g. '1-16')."
+    )
+    trans_grp = p_conv.add_mutually_exclusive_group()
+    trans_grp.add_argument(
+        "--transpose",
+        type=_bounded_int(-24, 24),
+        default=0,
+        help="Transpose score by semitones (-24..24).",
+    )
+    trans_grp.add_argument(
+        "--key", default=None, help="Transpose score to target key (e.g. 'G', 'Bb', 'F#m')."
+    )
+    p_conv.add_argument(
+        "--fit-range",
+        action="store_true",
+        default=False,
+        help="Shift octaves automatically if notes fall outside instrument range.",
     )
     p_conv.add_argument("--title", default=None, help="Override MusicXML work/movement title.")
     p_conv.add_argument("--composer", default=None, help="Override MusicXML composer metadata.")
@@ -374,9 +473,9 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p_conv.add_argument(
         "--chord-window",
-        type=_positive_float,
-        default=2.0,
-        help="Chord recognition window in quarter-note beats (default: 2.0).",
+        type=_chord_window_spec,
+        default=(2.0, ChordWindowMode.FIXED),
+        help="Chord window: 'bar', 'half-bar', 'beat', or quarter-note beats (default: 2.0).",
     )
     p_conv.add_argument(
         "--slash-chords",
@@ -407,19 +506,37 @@ def _build_parser() -> argparse.ArgumentParser:
         "--preserve-tab",
         dest="preserve_tab",
         action="store_true",
-        help="Keep authored guitar TAB placements when present (default).",
+        help="Keep authored guitar/bass TAB placements when present (default).",
     )
     tab_grp.add_argument(
         "--recompute-tab",
         dest="preserve_tab",
         action="store_false",
-        help="Recompute guitar TAB placements via Viterbi solver.",
+        help="Recompute guitar/bass TAB placements via Viterbi solver.",
     )
     p_conv.set_defaults(preserve_tab=True, handler=lambda a, _p=parser: _cmd_convert(a))
     _add_guitar_staff_arg(
         p_conv,
-        "Guitar MusicXML staff layout: notation (Treble 8vb), tab (6-line TAB), or both.",
+        "Fretted MusicXML staff layout: notation, tab, or both (alias: --staff-mode).",
     )
+    p_conv.add_argument(
+        "--tuning",
+        default=None,
+        help="Override guitar/bass tuning (e.g. 'drop-d', 'dadgad', '5-string', or 'D2-A2-D3-G3-B3-E4').",
+    )
+    p_conv.add_argument(
+        "--capo",
+        type=_capo_spec,
+        default=None,
+        help="Override guitar/bass capo fret (0..12) or 'auto' for Viterbi optimization.",
+    )
+    p_conv.add_argument(
+        "--render",
+        choices=_enum_choices(RenderFormat),
+        default=None,
+        help="Render output via MuseScore Studio CLI (pdf, png, svg, mp3, wav).",
+    )
+    p_conv.add_argument("--json", action="store_true", help="Print structured JSON output.")
     p_conv.add_argument(
         "--cache",
         action=argparse.BooleanOptionalAction,
@@ -430,6 +547,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_insp = sub.add_parser("inspect", help="List parts, instruments, clefs, and note counts.")
     p_insp.add_argument("score_file", type=_existing_file, help="Digital score file to inspect.")
+    p_insp.add_argument("--json", action="store_true", help="Print structured JSON output.")
     p_insp.set_defaults(handler=lambda a, _p=parser: _cmd_inspect(a))
 
     p_search = sub.add_parser(
@@ -461,7 +579,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     _add_guitar_staff_arg(
         p_search,
-        "Guitar MusicXML staff layout when converting with -i guitar (default: notation).",
+        "Fretted MusicXML staff layout when converting with -i guitar/bass (default: notation).",
     )
     p_search.add_argument(
         "--include-unsynced",
@@ -472,6 +590,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_search.add_argument(
         "--offline", action="store_true", help="Search local corpora/indexes without network calls."
     )
+    p_search.add_argument("--json", action="store_true", help="Print structured JSON output.")
     _add_cache_dir_arg(p_search)
     p_search.set_defaults(handler=_cmd_search)
 

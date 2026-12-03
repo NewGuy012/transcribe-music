@@ -276,3 +276,66 @@ def test_end_to_end_viola_bass_mxl_transpose_and_pipeline_features(
     assert res_gtr.selected_capo is not None
     gtr_root = ET.parse(gtr_out).getroot()
     assert gtr_root.findtext(".//staff-details/staff-tuning[@line='1']/tuning-step") == "D"
+
+
+def test_cli_v030_flags_json_and_staff_mode(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import json
+
+    gp5_in = write_gp5_file(tmp_path / "bass_or_gtr.gp5", notes=((6, 2), (6, 4), (5, 2), (4, 2)))
+    assert main(["inspect", str(gp5_in), "--json"]) == 0
+    insp_payload = json.loads(capsys.readouterr().out)
+    assert insp_payload["format_name"] == "gp5" and len(insp_payload["parts"]) == 1
+
+    monkeypatch.setattr("transcribe_music.export.musicxml.find_musescore_executable", lambda: "/usr/bin/mscore")
+    monkeypatch.setattr(
+        "subprocess.run",
+        lambda cmd, **_kw: (
+            Path(cmd[cmd.index("-o") + 1]).write_bytes(b"%PDF"),
+            SimpleNamespace(returncode=0, stderr="", stdout=""),
+        )[1],
+    )
+
+    out_mxl = tmp_path / "cli_v03.mxl"
+    assert (
+        main(
+            [
+                "convert",
+                str(gp5_in),
+                "-i",
+                "guitar",
+                "--staff-mode",
+                "both",
+                "--tuning",
+                "drop-d",
+                "--capo",
+                "auto",
+                "--chord-window",
+                "bar",
+                "--measures",
+                "1",
+                "--key",
+                "D",
+                "--fit-range",
+                "--render",
+                "pdf",
+                "--json",
+                "--no-cache",
+                "-o",
+                str(out_mxl),
+            ]
+        )
+        == 0
+    )
+    conv_payload = json.loads(capsys.readouterr().out)
+    assert conv_payload["musicxml_path"] == str(out_mxl)
+    assert conv_payload["rendered_path"] == str(out_mxl.with_suffix(".pdf"))
+    assert conv_payload["selected_capo"] is not None
+    assert Path(conv_payload["rendered_path"]).is_file()
+
+    # Invalid CLI measure range / chord-window exits cleanly via argparse
+    with pytest.raises(SystemExit):
+        main(["convert", str(gp5_in), "-i", "guitar", "--measures", "5-2"])
+    with pytest.raises(SystemExit):
+        main(["convert", str(gp5_in), "-i", "guitar", "--chord-window", "invalid"])

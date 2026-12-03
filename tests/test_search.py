@@ -503,3 +503,9 @@ def test_guitar_search_and_dadagp_sqlite_catalog(
     out_line = next(line for line in out_text.splitlines() if "Output MusicXML" in line)
     exported_xml = Path(out_line.split("Output MusicXML", 1)[1].strip())
     assert ET.parse(exported_xml).findtext(".//attributes/staves") == "2"
+
+    import json
+
+    assert main(["search", "villa-lobos etude 1", "--json", "--cache-dir", str(cli_cache)]) == 0
+    hits_json = json.loads(capsys.readouterr().out)
+    assert len(hits_json) == 1 and hits_json[0]["format_ext"] == ".gp5"
