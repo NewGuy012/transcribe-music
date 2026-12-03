@@ -119,7 +119,7 @@ Digital symbolic files are the primary source of truth (99–100% note fidelity 
 | **Guitar Pro** | `.gp3`–`.gp5`, `.gpx`, `.gp` | `.gp`/`.gpx` native GPIF XML (+ MuseScore fallback); `.gp3`–`.gp5` via `--extra gp` |
 | **ASCII Guitar Tab** | `.tab` *(and `.txt` locally)* | Native tab parser |
 | **MuseScore / Capella / LilyPond** | `.mscz`, `.mscx`, `.cap`, `.capx`, `.ly` | `.capx` via `music21` (+ MuseScore fallback); others via MuseScore Studio CLI or `ly` (`python-ly`) |
-| **PDF** *(Fallback OMR)* | `.pdf` | Auto-selects Audiveris CLI or `pymupdf` (`--extra pdf`) + batched `homr` via `uvx` |
+| **PDF** *(Fallback OMR)* | `.pdf` | Auto-selects Audiveris CLI or `pypdfium2` (`--extra pdf`) + batched `homr` via `uvx` |
 
 > **Built-in `search` catalogs:** OpenScore (Orchestra, Lieder, StringQuartets), When-in-Rome, GP Classical Guitar, `music21` Corpus, plus optional local PDMX & DadaGP SQLite catalogs.
 
@@ -145,7 +145,7 @@ print(result.musicxml_path, result.selected_part, result.note_count, result.chor
 - **Ensemble-Aware Harmony**: Isolates the requested solo part while computing harmonic chroma across the full ensemble so solo parts inherit accurate `<harmony>` symbols.
 - **Validated Atomic Export**: Preserves key/time signatures and clef changes while enforcing strict bar-duration integrity before atomically writing MusicXML.
 - **Pure-Python Enrichment**: Pitch-class Viterbi HMM chord recognition and O(N) instrument fingering solvers with zero `numpy` dependency.
-- **Hardened I/O & Storage**: Content-addressed SQLite job cache (`catalog.sqlite`), public-HTTPS-only SSRF/redirect checks, Expat DTD/entity rejection, and bounded archive extraction.
+- **Hardened I/O & Storage**: Content-addressed SQLite job cache (`catalog.sqlite`), DNS-pinned public-HTTPS SSRF/redirect checks, Expat entity/DTD rejection across XML inputs, and bounded zip/tar archive validation.
 
 </details>
 
