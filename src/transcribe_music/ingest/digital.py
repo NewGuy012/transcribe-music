@@ -19,7 +19,7 @@ from transcribe_music.models import PartInfo, ScoreInspection
 from transcribe_music.score_utils import (
     coerce_to_score,
     element_midis,
-    find_executable,
+    find_musescore_executable,
     format_tuning_label,
     get_guitar_track_meta,
     iter_playable_notes,
@@ -84,14 +84,7 @@ def _to_loaded_score(
 
 
 def _find_musescore_executable() -> str | None:
-    return find_executable(
-        ("mscore", "mscore4", "musescore", "musescore4"),
-        (
-            Path("/Applications/MuseScore 4.app/Contents/MacOS/mscore"),
-            Path("/Applications/MuseScore 3.app/Contents/MacOS/mscore"),
-            Path.home() / "Applications" / "MuseScore 4.app" / "Contents" / "MacOS" / "mscore",
-        ),
-    )
+    return find_musescore_executable()
 
 
 def _load_musescore_file(path: Path) -> LoadedDigitalScore:

@@ -34,7 +34,9 @@ _NOTE_VALUE_QL: dict[str, Fraction] = {
     "64th": Fraction(1, 16),
 }
 _DEFAULT_GUITAR_TUNING = INSTRUMENT_SPECS[Instrument.GUITAR].open_string_midi
-_GUITAR_GM_PROGRAMS = frozenset(INSTRUMENT_SPECS[Instrument.GUITAR].gm_programs)
+_DEFAULT_BASS_TUNING = INSTRUMENT_SPECS[Instrument.BASS].open_string_midi
+_BASS_GM_PROGRAMS = frozenset(INSTRUMENT_SPECS[Instrument.BASS].gm_programs)
+_FRETTED_GM_PROGRAMS = frozenset(INSTRUMENT_SPECS[Instrument.GUITAR].gm_programs) | _BASS_GM_PROGRAMS
 
 
 @dataclass(frozen=True)
@@ -260,7 +262,7 @@ def parse_gp35_file(path: Path) -> tuple[music21.stream.Score, list[str]]:
     for track in non_percussion:
         gm_prog = int(getattr(track.channel, "instrument", 25))
         capo_offset = int(getattr(track, "offset", 0) or 0)
-        is_guitar = gm_prog in _GUITAR_GM_PROGRAMS
+        is_guitar = gm_prog in _FRETTED_GM_PROGRAMS
         open_strings = tuple(
             int(s.value)
             for s in sorted(
@@ -623,8 +625,9 @@ def parse_gpif_file(gp_path: Path) -> tuple[music21.stream.Score, list[str]] | N
                 gm_prog = max(0, min(127, prog))
                 break
         tuning, capo_fret = _gpif_tuning_and_capo(track_el)
-        is_guitar = gm_prog in _GUITAR_GM_PROGRAMS or tuning is not None
-        open_strings = tuning or (_DEFAULT_GUITAR_TUNING if is_guitar else ())
+        is_guitar = gm_prog in _FRETTED_GM_PROGRAMS or tuning is not None
+        default_tuning = _DEFAULT_BASS_TUNING if gm_prog in _BASS_GM_PROGRAMS else _DEFAULT_GUITAR_TUNING
+        open_strings = tuning or (default_tuning if is_guitar else ())
 
         measures: list[_GpMeasureData] = []
         for m_idx, mb_el in enumerate(master_bars):
