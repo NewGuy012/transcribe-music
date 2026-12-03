@@ -11,6 +11,7 @@ from pathlib import Path
 
 import music21
 
+from transcribe_music import score_utils
 from transcribe_music.ingest._io import MAX_MEMBER_BYTES, check_zip_safety, parse_safe_xml
 from transcribe_music.ingest.ascii_tab import parse_ascii_tab_file
 from transcribe_music.ingest.guitarpro import parse_gp35_file, parse_gpif_file
@@ -18,10 +19,10 @@ from transcribe_music.models import PartInfo, ScoreInspection
 from transcribe_music.score_utils import (
     coerce_to_score,
     element_midis,
-    find_musescore_executable,
     format_tuning_label,
     get_guitar_track_meta,
     iter_playable_notes,
+    run_musescore,
 )
 
 MUSICXML_EXTENSIONS = frozenset({".musicxml", ".xml", ".mxl"})
@@ -83,32 +84,33 @@ def _to_loaded_score(
 
 
 def _load_musescore_file(path: Path) -> LoadedDigitalScore:
-    mscore_bin = find_musescore_executable()
-    if mscore_bin is None:
-        suffix = path.suffix.lower()
-        if suffix in MUSESCORE_GP_EXTENSIONS:
-            label = f"Guitar Pro 6/7/8 ({path.name})"
-            hint = "Export as .musicxml, .mxl, or .gp5 from Guitar Pro/MuseScore first, or install MuseScore 4."
-        elif suffix in CAPELLA_EXTENSIONS:
-            label = f"Capella ({path.name})"
-            hint = "Export as .musicxml or .mxl from Capella/MuseScore first, or install MuseScore 4."
-        else:
-            label = path.name
-            hint = "Export the score as .mxl or .musicxml from MuseScore first, or install MuseScore 4."
-        raise RuntimeError(f"Cannot parse {label} directly because MuseScore Studio CLI was not found. {hint}")
+    suffix = path.suffix.lower()
+    if suffix in MUSESCORE_GP_EXTENSIONS:
+        label, hint = (
+            f"Guitar Pro 6/7/8 ({path.name})",
+            "Export as .musicxml, .mxl, or .gp5 from Guitar Pro/MuseScore first, or install MuseScore 4.",
+        )
+    elif suffix in CAPELLA_EXTENSIONS:
+        label, hint = (
+            f"Capella ({path.name})",
+            "Export as .musicxml or .mxl from Capella/MuseScore first, or install MuseScore 4.",
+        )
+    else:
+        label, hint = (
+            path.name,
+            "Export the score as .mxl or .musicxml from MuseScore first, or install MuseScore 4.",
+        )
 
     with tempfile.TemporaryDirectory(prefix="tm_mscore_") as tmp_dir:
         tmp_xml = Path(tmp_dir) / "converted.musicxml"
-        proc = subprocess.run(
-            [mscore_bin, str(path.resolve()), "-o", str(tmp_xml)],
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=120,
+        run_musescore(
+            path,
+            tmp_xml,
+            missing_msg=f"Cannot parse {label} directly because MuseScore Studio CLI was not found. {hint}",
+            fail_context=f"converting {path.name} to MusicXML",
         )
-        if proc.returncode != 0 or not tmp_xml.exists():
-            detail = proc.stderr.strip() or proc.stdout.strip() or "unknown error"
-            raise RuntimeError(f"MuseScore failed converting {path.name} to MusicXML: {detail}")
+        if not tmp_xml.exists():
+            raise RuntimeError(f"MuseScore failed converting {path.name} to MusicXML: no output file.")
         parsed = music21.converter.parse(str(tmp_xml), format="musicxml")
         return _to_loaded_score(parsed, path, "musescore")
 
@@ -121,7 +123,7 @@ def _load_capella_file(path: Path) -> LoadedDigitalScore:
             parsed = CapellaImporter().scoreFromFile(str(path))
             return _to_loaded_score(parsed, path, "capella_xml", format_name="capx")
         except Exception as exc:
-            if find_musescore_executable() is not None:
+            if score_utils.find_musescore_executable() is not None:
                 loaded = _load_musescore_file(path)
                 loaded.warnings.append(f"Native .capx parser failed ({exc}); converted via MuseScore CLI.")
                 return loaded

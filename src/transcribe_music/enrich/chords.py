@@ -10,29 +10,45 @@ from operator import itemgetter
 import music21
 
 from transcribe_music.models import ChordWindowMode, Instrument
-from transcribe_music.score_utils import element_midis, is_playable_note, iter_playable_notes
+from transcribe_music.score_utils import (
+    element_midis,
+    is_playable_note,
+    iter_playable_notes,
+    resolve_initial_key,
+)
 
 _SHARP_ROOT_NAMES = ("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
 _FLAT_ROOT_NAMES = ("C", "D-", "D", "E-", "E", "F", "G-", "G", "A-", "A", "B-", "B")
 _NEUTRAL_ROOT_NAMES = ("C", "C#", "D", "E-", "E", "F", "F#", "G", "A-", "A", "B-", "B")
 
 _BASE_QUALITIES: list[tuple[str, tuple[int, ...], float]] = [
-    ("", (0, 4, 7), 1.0),  # Major triad
-    ("m", (0, 3, 7), 1.0),  # Minor triad
-    ("7", (0, 4, 7, 10), 0.96),  # Dominant 7
-    ("maj7", (0, 4, 7, 11), 0.92),  # Major 7
-    ("m7", (0, 3, 7, 10), 0.96),  # Minor 7
-    ("dim", (0, 3, 6), 0.84),  # Diminished triad
-    ("dim7", (0, 3, 6, 9), 0.88),  # Diminished 7th
-    ("ø7", (0, 3, 6, 10), 0.90),  # Half-diminished 7th (m7b5)
-    ("aug", (0, 4, 8), 0.82),  # Augmented triad
+    ("", (0, 4, 7), 1.0),
+    ("m", (0, 3, 7), 1.0),
+    ("7", (0, 4, 7, 10), 0.96),
+    ("maj7", (0, 4, 7, 11), 0.92),
+    ("m7", (0, 3, 7, 10), 0.96),
+    ("dim", (0, 3, 6), 0.84),
+    ("dim7", (0, 3, 6, 9), 0.88),
+    ("ø7", (0, 3, 6, 10), 0.90),
+    ("aug", (0, 4, 8), 0.82),
 ]
 _GUITAR_QUALITIES: list[tuple[str, tuple[int, ...], float]] = [
-    ("5", (0, 7), 0.90),  # Power chord
+    ("5", (0, 7), 0.90),
     ("sus4", (0, 5, 7), 0.84),
     ("sus2", (0, 2, 7), 0.84),
     ("add9", (0, 4, 7, 2), 0.91),
 ]
+# suffix -> (required_intervals, forbidden_intervals_or_None_for_non_chord, forb_threshold, penalty)
+_SUFFIX_RULES: dict[str, tuple[tuple[int, ...], tuple[int, ...] | None, float, float]] = {
+    "5": ((), (3, 4), 0.15, 0.12),
+    "sus2": ((7,), (3, 4), 0.20, 0.12),
+    "sus4": ((7,), (3, 4), 0.20, 0.12),
+    "add9": ((7, 2), (), 1.0, 0.10),
+    "dim": ((), None, 0.15, 0.08),
+    "dim7": ((6, 9), (), 1.0, 0.12),
+    "ø7": ((6, 10), (), 1.0, 0.12),
+    "aug": ((8,), (7,), 0.20, 0.12),
+}
 
 _BASS_REGISTER_CUTOFF_MIDI = 53  # Below F3: boosts bass/Travis-picking fundamentals
 _BASS_REGISTER_WEIGHT = 1.25
@@ -44,6 +60,10 @@ class _ChordTemplate:
     root_pc: int
     chord_pcs: frozenset[int]
     vector: tuple[float, ...]
+    req_pcs: tuple[int, ...] = ()
+    forb_pcs: tuple[int, ...] = ()
+    forb_thresh: float = 1.0
+    rule_penalty: float = 0.0
 
 
 def _build_templates(qualities: list[tuple[str, tuple[int, ...], float]]) -> list[_ChordTemplate]:
@@ -55,12 +75,28 @@ def _build_templates(qualities: list[tuple[str, tuple[int, ...], float]]) -> lis
                 pc = (root_pc + interval) % 12
                 vec[pc] = 1.0 if idx == 0 else (0.85 if idx == 1 else 0.7)
             scale = prior_weight / (math.hypot(*vec) + 1e-8)
+            chord_pcs = frozenset((root_pc + iv) % 12 for iv in intervals)
+            req_pcs: tuple[int, ...] = ()
+            forb_pcs: tuple[int, ...] = ()
+            forb_thresh, rule_penalty = 1.0, 0.0
+            if rule := _SUFFIX_RULES.get(suffix):
+                req_ivs, forb_ivs, forb_thresh, rule_penalty = rule
+                req_pcs = tuple((root_pc + iv) % 12 for iv in req_ivs)
+                forb_pcs = (
+                    tuple(pc for pc in range(12) if pc not in chord_pcs)
+                    if forb_ivs is None
+                    else tuple((root_pc + iv) % 12 for iv in forb_ivs)
+                )
             templates.append(
                 _ChordTemplate(
                     suffix=suffix,
                     root_pc=root_pc,
-                    chord_pcs=frozenset((root_pc + iv) % 12 for iv in intervals),
+                    chord_pcs=chord_pcs,
                     vector=tuple(v * scale for v in vec),
+                    req_pcs=req_pcs,
+                    forb_pcs=forb_pcs,
+                    forb_thresh=forb_thresh,
+                    rule_penalty=rule_penalty,
                 )
             )
     return templates
@@ -85,42 +121,21 @@ def _resolve_key_context(
 ) -> tuple[list[tuple[float, int]], int, music21.key.Key | None]:
     """Extract sorted KeySignature offsets/sharps and optional Key object for Roman numerals."""
     anchor: music21.stream.Stream = ref_score.parts[0] if ref_score.parts else ref_score
-    ks_events: list[tuple[float, int, music21.key.Key | None]] = []
+    ks_events: list[tuple[float, music21.key.KeySignature]] = []
     for ks in anchor.recurse().getElementsByClass(music21.key.KeySignature):
         try:
             off = float(ks.getOffsetInHierarchy(anchor))
         except (music21.exceptions21.Music21Exception, ValueError, TypeError):
             off = 0.0
-        explicit_key = ks if isinstance(ks, music21.key.Key) else None
-        ks_events.append((off, int(ks.sharps), explicit_key))
+        ks_events.append((off, ks))
     ks_events.sort(key=lambda item: item[0])
 
-    analyzed_key: music21.key.Key | None = None
-    if not ks_events or need_roman_key:
-        try:
-            analyzed = ref_score.analyze("key")
-            if isinstance(analyzed, music21.key.Key):
-                analyzed_key = analyzed
-        except (music21.exceptions21.Music21Exception, ValueError, TypeError):
-            analyzed_key = None
-
+    first_ks = ks_events[0][1] if ks_events else None
+    resolved_key = resolve_initial_key(ref_score, first_ks) if (not ks_events or need_roman_key) else None
     if not ks_events:
-        fallback_sharps = int(analyzed_key.sharps) if analyzed_key is not None else 0
-        return [], fallback_sharps, analyzed_key
-
-    sig_timeline = [(off, sharps) for off, sharps, _ in ks_events]
-    roman_key: music21.key.Key | None = None
-    if need_roman_key:
-        first_sharps = ks_events[0][1]
-        explicit_first = ks_events[0][2]
-        if explicit_first is not None:
-            roman_key = explicit_first
-        elif analyzed_key is not None and int(analyzed_key.sharps) == first_sharps:
-            roman_key = analyzed_key
-        else:
-            roman_key = music21.key.KeySignature(first_sharps).asKey()
-
-    return sig_timeline, sig_timeline[0][1], roman_key
+        return [], (int(resolved_key.sharps) if resolved_key is not None else 0), resolved_key
+    sig_timeline = [(off, int(ks.sharps)) for off, ks in ks_events]
+    return sig_timeline, sig_timeline[0][1], resolved_key if need_roman_key else None
 
 
 def _sharps_at_offset(
@@ -158,13 +173,9 @@ def _build_chord_windows(
         measures = list(fallback_ref_part.getElementsByClass(music21.stream.Measure))
 
     if not measures:
-        step = window_beats
-        if window_mode == ChordWindowMode.BAR:
-            step = 4.0
-        elif window_mode == ChordWindowMode.HALF_BAR:
-            step = 2.0
-        elif window_mode == ChordWindowMode.BEAT:
-            step = 1.0
+        step = {ChordWindowMode.BAR: 4.0, ChordWindowMode.HALF_BAR: 2.0, ChordWindowMode.BEAT: 1.0}.get(
+            window_mode, window_beats
+        )
         return _chunk_span(0.0, total_beats, step) or [(0.0, total_beats)]
 
     windows: list[tuple[float, float]] = []
@@ -293,36 +304,11 @@ def _viterbi_chords(
                 sim += 0.07
             if chroma[tmpl.root_pc] < 1e-3:
                 sim -= 0.20
-            if tmpl.suffix == "5" and (
-                chroma[(tmpl.root_pc + 3) % 12] >= 0.15 or chroma[(tmpl.root_pc + 4) % 12] >= 0.15
+            if tmpl.rule_penalty and (
+                any(chroma[pc] < 1e-3 for pc in tmpl.req_pcs)
+                or any(chroma[pc] >= tmpl.forb_thresh for pc in tmpl.forb_pcs)
             ):
-                sim -= 0.12
-            if tmpl.suffix in ("sus2", "sus4") and (
-                chroma[(tmpl.root_pc + 3) % 12] >= 0.20
-                or chroma[(tmpl.root_pc + 4) % 12] >= 0.20
-                or chroma[(tmpl.root_pc + 7) % 12] < 1e-3
-            ):
-                sim -= 0.12
-            if tmpl.suffix == "add9" and (
-                chroma[(tmpl.root_pc + 7) % 12] < 1e-3 or chroma[(tmpl.root_pc + 2) % 12] < 1e-3
-            ):
-                sim -= 0.10
-            if tmpl.suffix == "dim" and any(
-                chroma[pc] >= 0.15 and pc not in tmpl.chord_pcs for pc in range(12)
-            ):
-                sim -= 0.08
-            if tmpl.suffix == "dim7" and (
-                chroma[(tmpl.root_pc + 6) % 12] < 1e-3 or chroma[(tmpl.root_pc + 9) % 12] < 1e-3
-            ):
-                sim -= 0.12
-            if tmpl.suffix == "ø7" and (
-                chroma[(tmpl.root_pc + 6) % 12] < 1e-3 or chroma[(tmpl.root_pc + 10) % 12] < 1e-3
-            ):
-                sim -= 0.12
-            if tmpl.suffix == "aug" and (
-                chroma[(tmpl.root_pc + 8) % 12] < 1e-3 or chroma[(tmpl.root_pc + 7) % 12] >= 0.20
-            ):
-                sim -= 0.12
+                sim -= tmpl.rule_penalty
             row.append(sim)
         sims.append(row)
 

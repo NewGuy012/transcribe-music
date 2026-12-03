@@ -18,8 +18,8 @@ from transcribe_music.score_utils import (
     GuitarTrackMeta,
     element_midis,
     extract_tab_tags,
-    get_guitar_track_meta,
     prepare_playable_notes,
+    resolve_fretted_meta,
     set_guitar_track_meta,
 )
 
@@ -186,9 +186,8 @@ def annotate_fretted_fingering(
         return score, None
 
     spec = INSTRUMENT_SPECS[instrument]
-    meta = get_guitar_track_meta(part)
-    open_strings = meta.open_string_midi if meta is not None else spec.open_string_midi
-    authored_capo = meta.capo_fret if meta is not None else 0
+    meta = resolve_fretted_meta(part, instrument)
+    open_strings, authored_capo = meta.open_string_midi, meta.capo_fret
 
     first_clef = part.recurse().getElementsByClass(music21.clef.Clef).first()
     is_written_8vb = part.atSoundingPitch is False or isinstance(
@@ -298,16 +297,3 @@ def annotate_fretted_fingering(
                 a for a in el.articulations if not isinstance(a, music21.articulations.Fingering)
             ]
     return score, reported_capo
-
-
-def annotate_guitar_fingering(
-    score: music21.stream.Score,
-    *,
-    preserve_existing_tab: bool = True,
-) -> music21.stream.Score:
-    """Assign optimal guitar TAB (<string>, <fret>) and left-hand <fingering>."""
-    return annotate_fretted_fingering(
-        score,
-        Instrument.GUITAR,
-        preserve_existing_tab=preserve_existing_tab,
-    )[0]

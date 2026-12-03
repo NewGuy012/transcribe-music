@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import copy
+import glob
 import math
 import re
-import subprocess
 import xml.etree.ElementTree as ET
 import zipfile
 from dataclasses import dataclass
@@ -26,12 +26,12 @@ from transcribe_music.score_utils import (
     GuitarTrackMeta,
     coerce_to_score,
     fill_stream_rest_gaps,
-    find_musescore_executable,
-    get_guitar_track_meta,
     is_playable_note,
     make_clef,
     mark_tie,
     replace_or_insert_initial_clef,
+    resolve_fretted_meta,
+    run_musescore,
     to_frac,
     try_int,
 )
@@ -333,7 +333,7 @@ def _split_overfull_measure(
                     "continue" if prev_seg.tie is not None and prev_seg.tie.type == "stop" else "start"
                 )
 
-        for b_idx, tgt in enumerate(targets):
+        for tgt in targets:
             fill_stream_rest_gaps(tgt, bar_ql)
 
     return new_bars
@@ -396,6 +396,7 @@ _CATALOG_PREFIXES: dict[str, str] = {
     "woo": "WoO",
     "wtc": "WTC",
 }
+_STANDALONE_CATALOG_KEYS = frozenset(_CATALOG_PREFIXES) - {"d", "k", "hob"}
 _CATALOG_PREFIX_RE = re.compile(
     r"^(op|no|bwv|hwv|mwv|woo|hob|wtc|kv|rv|d|k)([0-9]+[a-z]?)$",
     re.IGNORECASE,
@@ -431,7 +432,7 @@ def format_score_title(raw: str) -> str:
         if m := _CATALOG_PREFIX_RE.match(low):
             prefix = _CATALOG_PREFIXES[m.group(1)]
             formatted.append(f"{prefix} {m.group(2)}")
-        elif low in {"op", "no", "bwv", "hwv", "mwv", "woo", "wtc", "kv", "rv"}:
+        elif low in _STANDALONE_CATALOG_KEYS:
             formatted.append(_CATALOG_PREFIXES[low])
         elif 0 < idx < last_idx and low in _TITLE_MINOR_WORDS:
             formatted.append(low)
@@ -595,41 +596,17 @@ def _normalize_power_chord_harmonies(root: ET.Element) -> bool:
 
 
 _ATTR_TAG_ORDER: dict[str, int] = {
-    "divisions": 0,
-    "key": 1,
-    "time": 2,
-    "staves": 3,
-    "part-symbol": 4,
-    "instruments": 5,
-    "clef": 6,
-    "staff-details": 7,
-    "transpose": 8,
-    "directive": 9,
-    "measure-style": 10,
+    tag: idx
+    for idx, tag in enumerate(
+        ("divisions", "key", "time", "staves", "part-symbol", "instruments", "clef", "staff-details", "transpose", "directive", "measure-style")
+    )
 }
-
 _NOTE_TAG_ORDER: dict[str, int] = {
-    "grace": 0,
-    "chord": 1,
-    "pitch": 2,
-    "unpitched": 2,
-    "rest": 2,
-    "duration": 3,
-    "tie": 4,
-    "instrument": 5,
-    "voice": 6,
-    "type": 7,
-    "dot": 8,
-    "accidental": 9,
-    "time-modification": 10,
-    "stem": 11,
-    "notehead": 12,
-    "notehead-text": 13,
-    "staff": 14,
-    "beam": 15,
-    "notations": 16,
-    "lyric": 17,
-}
+    tag: idx
+    for idx, tag in enumerate(
+        ("grace", "chord", "pitch", "duration", "tie", "instrument", "voice", "type", "dot", "accidental", "time-modification", "stem", "notehead", "notehead-text", "staff", "beam", "notations", "lyric")
+    )
+} | {"unpitched": 2, "rest": 2}
 
 
 def _sort_children_by_order(parent: ET.Element, order_map: dict[str, int]) -> None:
@@ -772,18 +749,24 @@ def _apply_guitar_staff_layout(
             _sort_children_by_order(first_attrs, _ATTR_TAG_ORDER)
         return True
 
+    transposes = list(first_attrs.findall("transpose"))
+    had_8vb_transpose = any(try_int(tr.findtext("octave-change")) == -1 for tr in transposes)
+    for sd_el in list(first_attrs.findall("staff-details")):
+        first_attrs.remove(sd_el)
+
     if guitar_staff == GuitarStaffMode.TAB:
         for clef_el in list(first_attrs.findall("clef")):
             first_attrs.remove(clef_el)
         _add_clef_el(first_attrs, "TAB", 5)
-        transposes = list(first_attrs.findall("transpose"))
-        had_8vb_transpose = any(try_int(tr.findtext("octave-change")) == -1 for tr in transposes)
         for tr_el in transposes:
             first_attrs.remove(tr_el)
-        for sd_el in list(first_attrs.findall("staff-details")):
-            first_attrs.remove(sd_el)
         first_attrs.append(_build_staff_details_element(guitar_meta))
         _sort_children_by_order(first_attrs, _ATTR_TAG_ORDER)
+        for later_m in measures[1:]:
+            for attrs in later_m.findall("attributes"):
+                for clef_el in list(attrs.findall("clef")):
+                    if clef_el.findtext("sign") != "TAB":
+                        attrs.remove(clef_el)
         if had_8vb_transpose:
             for note_el in part.findall(".//note"):
                 _shift_note_octave(note_el, -1)
@@ -804,14 +787,14 @@ def _apply_guitar_staff_layout(
         _add_clef_el(first_attrs, "G", 2, octave_change=-1, number=1)
     _add_clef_el(first_attrs, "TAB", 5, number=2)
 
-    transposes = list(first_attrs.findall("transpose"))
-    had_8vb_transpose = any(try_int(tr.findtext("octave-change")) == -1 for tr in transposes)
     for tr_el in transposes:
         tr_el.set("number", "1")
-    for sd_el in list(first_attrs.findall("staff-details")):
-        first_attrs.remove(sd_el)
     first_attrs.append(_build_staff_details_element(guitar_meta, staff_number=2))
     _sort_children_by_order(first_attrs, _ATTR_TAG_ORDER)
+    for later_m in measures[1:]:
+        for clef_el in later_m.findall("./attributes/clef"):
+            if "number" not in clef_el.attrib:
+                clef_el.set("number", "1")
 
     voice_shift = max(
         4,
@@ -1036,30 +1019,22 @@ def render_score_with_musescore(
     if not src.is_file():
         raise FileNotFoundError(f"Score file not found for rendering: {src}")
     fmt = RenderFormat(render_format)
-    mscore_bin = find_musescore_executable()
-    if mscore_bin is None:
-        raise RuntimeError(
-            f"Rendering to {fmt.value.upper()} requires MuseScore Studio CLI ('mscore'), "
-            "which was not found. Install MuseScore 4 or omit --render."
-        )
-
     target = Path(output_path) if output_path is not None else src.with_suffix(f".{fmt.value}")
     target.parent.mkdir(parents=True, exist_ok=True)
-    proc = subprocess.run(
-        [mscore_bin, str(src.resolve()), "-o", str(target.resolve())],
-        check=False,
-        capture_output=True,
-        text=True,
-        timeout=120,
+    run_musescore(
+        src,
+        target,
+        missing_msg=(
+            f"Rendering to {fmt.value.upper()} requires MuseScore Studio CLI ('mscore'), "
+            "which was not found. Install MuseScore 4 or omit --render."
+        ),
+        fail_context=f"rendering {src.name} to {fmt.value}",
     )
-    if proc.returncode != 0:
-        detail = proc.stderr.strip() or proc.stdout.strip() or "unknown error"
-        raise RuntimeError(f"MuseScore failed rendering {src.name} to {fmt.value}: {detail}")
 
     if target.is_file():
         return target
     if fmt in {RenderFormat.PNG, RenderFormat.SVG}:
-        pages = sorted(target.parent.glob(f"{target.stem}*{target.suffix}"))
+        pages = sorted(target.parent.glob(f"{glob.escape(target.stem)}-*{target.suffix}"))
         if pages:
             return pages[0]
     raise RuntimeError(f"MuseScore completed without producing expected {target.name} output.")
@@ -1080,13 +1055,11 @@ def export_musicxml(
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
-    guitar_meta: GuitarTrackMeta | None = None
-    if instrument in FRETTED_INSTRUMENTS:
-        part0 = score.parts[0] if list(score.parts) else None
-        guitar_meta = (
-            (get_guitar_track_meta(part0) if part0 is not None else None)
-            or GuitarTrackMeta(open_string_midi=INSTRUMENT_SPECS[instrument].open_string_midi)
-        )
+    guitar_meta: GuitarTrackMeta | None = (
+        resolve_fretted_meta(score.parts[0] if list(score.parts) else None, instrument)
+        if instrument in FRETTED_INSTRUMENTS
+        else None
+    )
 
     normalized = normalize_score_structure(
         score,

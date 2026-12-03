@@ -1,4 +1,4 @@
-"""Shared music21 stream, clef, duration, and playable-note utilities."""
+"""Shared music21 stream, tuning/key/slicing, MuseScore, and playable-note utilities."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import math
 import os
 import re
 import shutil
+import subprocess
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from fractions import Fraction
@@ -14,7 +15,7 @@ from pathlib import Path
 
 import music21
 
-from transcribe_music.models import FRETTED_INSTRUMENTS, Instrument
+from transcribe_music.models import FRETTED_INSTRUMENTS, INSTRUMENT_SPECS, Instrument
 
 
 def try_int(text: str | None) -> int | None:
@@ -50,33 +51,59 @@ def find_musescore_executable() -> str | None:
     )
 
 
+def run_musescore(
+    src: Path,
+    dst: Path,
+    *,
+    missing_msg: str,
+    fail_context: str,
+    timeout: float = 120.0,
+) -> None:
+    """Invoke MuseScore Studio CLI to convert or render `src` into `dst`."""
+    mscore_bin = find_musescore_executable()
+    if mscore_bin is None:
+        raise RuntimeError(missing_msg)
+    try:
+        proc = subprocess.run(
+            [mscore_bin, str(src.resolve()), "-o", str(dst.resolve())],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"MuseScore timed out while {fail_context}.") from exc
+    if proc.returncode != 0:
+        detail = proc.stderr.strip() or proc.stdout.strip() or "unknown error"
+        raise RuntimeError(f"MuseScore failed {fail_context}: {detail}")
+
+
 _TUNING_PRESETS: dict[Instrument, dict[str, tuple[int, ...]]] = {
     Instrument.GUITAR: {
-        "standard": (64, 59, 55, 50, 45, 40),  # E2-A2-D3-G3-B3-E4
-        "drop-d": (64, 59, 55, 50, 45, 38),  # D2-A2-D3-G3-B3-E4
-        "dropd": (64, 59, 55, 50, 45, 38),
-        "double-drop-d": (62, 59, 55, 50, 45, 38),  # D2-A2-D3-G3-B3-D4
-        "dadgad": (62, 57, 55, 50, 45, 38),  # D2-A2-D3-G3-A3-D4
-        "open-g": (62, 59, 55, 50, 43, 38),  # D2-G2-D3-G3-B3-D4
-        "open-d": (62, 57, 54, 50, 45, 38),  # D2-A2-D3-F#3-A3-D4
-        "open-e": (64, 59, 56, 52, 47, 40),  # E2-B2-E3-G#3-B3-E4
+        "standard": (64, 59, 55, 50, 45, 40),
+        "drop-d": (64, 59, 55, 50, 45, 38),
+        "double-drop-d": (62, 59, 55, 50, 45, 38),
+        "dadgad": (62, 57, 55, 50, 45, 38),
+        "open-g": (62, 59, 55, 50, 43, 38),
+        "open-d": (62, 57, 54, 50, 45, 38),
+        "open-e": (64, 59, 56, 52, 47, 40),
         "eb": (63, 58, 54, 49, 44, 39),
-        "e-flat": (63, 58, 54, 49, 44, 39),
-        "half-step-down": (63, 58, 54, 49, 44, 39),
         "d-standard": (62, 57, 53, 48, 43, 38),
     },
     Instrument.BASS: {
-        "standard": (43, 38, 33, 28),  # E1-A1-D2-G2
-        "drop-d": (43, 38, 33, 26),  # D1-A1-D2-G2
-        "dropd": (43, 38, 33, 26),
+        "standard": (43, 38, 33, 28),
+        "drop-d": (43, 38, 33, 26),
         "eb": (42, 37, 32, 27),
-        "e-flat": (42, 37, 32, 27),
-        "half-step-down": (42, 37, 32, 27),
         "d-standard": (41, 36, 31, 26),
-        "5-string": (43, 38, 33, 28, 23),  # B0-E1-A1-D2-G2
-        "5string": (43, 38, 33, 28, 23),
-        "b-standard": (43, 38, 33, 28, 23),
+        "5-string": (43, 38, 33, 28, 23),
     },
+}
+_TUNING_ALIASES: dict[str, str] = {
+    "dropd": "drop-d",
+    "e-flat": "eb",
+    "half-step-down": "eb",
+    "5string": "5-string",
+    "b-standard": "5-string",
 }
 _TUNING_TOKEN_RE = re.compile(r"^([A-Ga-g])([#b-]?)(-?\d+)$")
 _KEY_SPEC_RE = re.compile(r"^([A-Ga-g])([#b-]?)(?:\s*(minor|min|major|maj)|(m))?$", re.IGNORECASE)
@@ -91,6 +118,7 @@ def parse_tuning_spec(spec: str, instrument: Instrument) -> tuple[int, ...]:
         raise ValueError("Tuning specification cannot be empty.")
 
     preset_key = raw.lower().replace("_", "-").replace(" ", "-")
+    preset_key = _TUNING_ALIASES.get(preset_key, preset_key)
     presets = _TUNING_PRESETS[instrument]
     if preset_key in presets:
         return presets[preset_key]
@@ -200,7 +228,7 @@ def slice_score_measures(
         active: dict[type[object], object] = {}
         kept: list[music21.stream.Measure] = []
         for idx, m in enumerate(measures, start=1):
-            m_num = m.number if (m.number is not None and m.number > 0) else idx
+            m_num = m.number if (m.number is not None and m.number >= 0) else idx
             max_measure_found = max(max_measure_found, m_num)
             if m_num < start:
                 for cls in attr_classes:
@@ -274,9 +302,60 @@ def get_guitar_track_meta(part: music21.stream.Part) -> GuitarTrackMeta | None:
     )
 
 
+def resolve_fretted_meta(
+    part: music21.stream.Part | None,
+    instrument: Instrument,
+) -> GuitarTrackMeta:
+    """Return attached fretted tuning/capo metadata or instrument defaults."""
+    meta = get_guitar_track_meta(part) if part is not None else None
+    return meta or GuitarTrackMeta(open_string_midi=INSTRUMENT_SPECS[instrument].open_string_midi)
+
+
+def playable_midi_bounds(
+    instrument: Instrument,
+    meta: GuitarTrackMeta | None = None,
+) -> tuple[int, int]:
+    """Return sounding (midi_min, midi_max) bounds accounting for custom tuning/capo."""
+    spec = INSTRUMENT_SPECS[instrument]
+    if instrument in FRETTED_INSTRUMENTS and meta is not None:
+        return (
+            min(meta.open_string_midi) + meta.capo_fret,
+            max(meta.open_string_midi) + meta.capo_fret + 24,
+        )
+    return spec.midi_min, spec.midi_max
+
+
+def midi_label(midi: int) -> str:
+    """Format a MIDI note number with standard 'b' flats (e.g. 'Eb2')."""
+    return music21.pitch.Pitch(midi=midi).nameWithOctave.replace("-", "b")
+
+
 def format_tuning_label(open_string_midi: tuple[int, ...]) -> str:
     """Format open string MIDI values (string 1..N) low-to-high, e.g. 'E2-A2-D3-G3-B3-E4'."""
-    return "-".join(music21.pitch.Pitch(midi=m).nameWithOctave for m in reversed(open_string_midi))
+    return "-".join(midi_label(m) for m in reversed(open_string_midi))
+
+
+def opening_container(part: music21.stream.Part) -> music21.stream.Stream:
+    """Return Measure 1 of a measured Part, or the Part itself when unmeasured."""
+    return part.getElementsByClass(music21.stream.Measure).first() or part
+
+
+def resolve_initial_key(
+    score: music21.stream.Score,
+    first_ks: music21.key.KeySignature | None,
+) -> music21.key.Key:
+    """Resolve an explicit or analyzed music21 Key consistent with `first_ks`."""
+    if isinstance(first_ks, music21.key.Key):
+        return first_ks
+    try:
+        analyzed = score.analyze("key")
+        if isinstance(analyzed, music21.key.Key) and (
+            first_ks is None or int(analyzed.sharps) == int(first_ks.sharps)
+        ):
+            return analyzed
+    except (music21.exceptions21.Music21Exception, ValueError, TypeError):
+        pass
+    return first_ks.asKey() if first_ks is not None else music21.key.Key("C")
 
 
 def build_fretted_element(
@@ -488,11 +567,10 @@ def replace_or_insert_initial_clef(
     force_replace: bool,
 ) -> None:
     """Insert or replace the opening clef of a Part (in Measure 1 when measured)."""
-    measures = list(part.getElementsByClass(music21.stream.Measure))
-    target: music21.stream.Stream = measures[0] if measures else part
+    target = opening_container(part)
     existing = list(target.getElementsByClass(music21.clef.Clef))
     if not existing:
-        if measures:
+        if target is not part:
             for c in list(part.getElementsByClass(music21.clef.Clef)):
                 part.remove(c)
         target.insert(0, new_clef)

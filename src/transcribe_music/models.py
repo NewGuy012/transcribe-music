@@ -212,10 +212,9 @@ class TranscriptionConfig:
         object.__setattr__(self, "transpose_semitones", int(self.transpose_semitones))
         object.__setattr__(self, "fit_range", bool(self.fit_range))
 
-        clean_key = self.target_key.strip() if isinstance(self.target_key, str) else None
-        object.__setattr__(self, "target_key", clean_key or None)
-        clean_tuning = self.tuning.strip() if isinstance(self.tuning, str) else None
-        object.__setattr__(self, "tuning", clean_tuning or None)
+        for attr in ("part", "title", "composer", "target_key", "tuning"):
+            val = getattr(self, attr)
+            object.__setattr__(self, attr, (val.strip() or None) if isinstance(val, str) else None)
 
         if self.render_format is not None:
             object.__setattr__(self, "render_format", RenderFormat(self.render_format))
@@ -242,22 +241,18 @@ class TranscriptionConfig:
             object.__setattr__(self, "measures", (m_start, m_end))
 
         if self.capo is not None:
-            if isinstance(self.capo, str):
-                capo_norm = self.capo.strip().lower()
-                if capo_norm == "auto":
-                    object.__setattr__(self, "capo", "auto")
-                else:
-                    try:
-                        capo_val = int(capo_norm)
-                    except ValueError as exc:
-                        raise ValueError(
-                            f"capo must be an integer 0..12 or 'auto', got {self.capo!r}"
-                        ) from exc
-                    if not (0 <= capo_val <= 12):
-                        raise ValueError(f"capo must be between 0 and 12, got {capo_val}")
-                    object.__setattr__(self, "capo", capo_val)
+            if isinstance(self.capo, bool):
+                raise ValueError(f"capo must be an integer 0..12 or 'auto', got {self.capo!r}")
+            raw_capo = self.capo.strip().lower() if isinstance(self.capo, str) else self.capo
+            if raw_capo == "auto":
+                object.__setattr__(self, "capo", "auto")
             else:
-                capo_val = int(self.capo)
+                try:
+                    capo_val = int(raw_capo)
+                except (ValueError, TypeError) as exc:
+                    raise ValueError(
+                        f"capo must be an integer 0..12 or 'auto', got {self.capo!r}"
+                    ) from exc
                 if not (0 <= capo_val <= 12):
                     raise ValueError(f"capo must be between 0 and 12, got {capo_val}")
                 object.__setattr__(self, "capo", capo_val)

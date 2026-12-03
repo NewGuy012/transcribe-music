@@ -280,11 +280,11 @@ def test_mxl_export_musescore_render_and_sqlite_migration(
     loaded = load_digital_score(out_mxl)
     assert loaded.format_name == "mxl" and len(list(loaded.score.recurse().notes)) == 4
 
-    monkeypatch.setattr("transcribe_music.export.musicxml.find_musescore_executable", lambda: None)
+    monkeypatch.setattr("transcribe_music.score_utils.find_musescore_executable", lambda: None)
     with pytest.raises(RuntimeError, match="MuseScore Studio CLI"):
         render_score_with_musescore(out_mxl, RenderFormat.PDF)
 
-    monkeypatch.setattr("transcribe_music.export.musicxml.find_musescore_executable", lambda: "/usr/bin/mscore")
+    monkeypatch.setattr("transcribe_music.score_utils.find_musescore_executable", lambda: "/usr/bin/mscore")
 
     def _fake_render(cmd: list[str], **_kwargs: object) -> SimpleNamespace:
         target = Path(cmd[cmd.index("-o") + 1])

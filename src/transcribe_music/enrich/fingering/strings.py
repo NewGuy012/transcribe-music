@@ -1,4 +1,4 @@
-"""Unified biomechanical 4-string bowed Viterbi solver for Violin and Cello."""
+"""Unified biomechanical 4-string bowed Viterbi solver for Violin, Viola, and Cello."""
 
 from __future__ import annotations
 

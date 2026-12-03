@@ -144,7 +144,7 @@ def test_end_to_end_guitar_staff_modes_and_cli(
     assert all(n.find("notations/technical/fingering") is None for n in staff2_notes)
     assert all(n.findtext("voice") == "5" for n in staff2_notes)
 
-    monkeypatch.setattr("transcribe_music.ingest.digital.find_musescore_executable", lambda: None)
+    monkeypatch.setattr("transcribe_music.score_utils.find_musescore_executable", lambda: None)
     gp_path = write_gpif_file(tmp_path / "lead.gp")
     tab_path = write_ascii_tab_file(tmp_path / "riff.tab")
 
@@ -192,7 +192,7 @@ def test_end_to_end_viola_bass_mxl_transpose_and_pipeline_features(
         measured=True,
     ).write("midi", fp=str(bass_mid))
 
-    monkeypatch.setattr("transcribe_music.export.musicxml.find_musescore_executable", lambda: "/usr/bin/mscore")
+    monkeypatch.setattr("transcribe_music.score_utils.find_musescore_executable", lambda: "/usr/bin/mscore")
     monkeypatch.setattr(
         "subprocess.run",
         lambda cmd, **_kw: (
@@ -288,7 +288,7 @@ def test_cli_v030_flags_json_and_staff_mode(
     insp_payload = json.loads(capsys.readouterr().out)
     assert insp_payload["format_name"] == "gp5" and len(insp_payload["parts"]) == 1
 
-    monkeypatch.setattr("transcribe_music.export.musicxml.find_musescore_executable", lambda: "/usr/bin/mscore")
+    monkeypatch.setattr("transcribe_music.score_utils.find_musescore_executable", lambda: "/usr/bin/mscore")
     monkeypatch.setattr(
         "subprocess.run",
         lambda cmd, **_kw: (

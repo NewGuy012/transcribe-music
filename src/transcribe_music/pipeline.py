@@ -23,7 +23,6 @@ from transcribe_music.ingest._io import copy_file_safe
 from transcribe_music.ingest.digital import load_digital_score
 from transcribe_music.models import (
     FRETTED_INSTRUMENTS,
-    INSTRUMENT_SPECS,
     Instrument,
     SourceType,
     TranscriptionConfig,
@@ -32,8 +31,11 @@ from transcribe_music.models import (
 from transcribe_music.score_utils import (
     GuitarTrackMeta,
     get_guitar_track_meta,
+    opening_container,
     parse_key_spec,
     parse_tuning_spec,
+    resolve_fretted_meta,
+    resolve_initial_key,
     set_guitar_track_meta,
     slice_score_measures,
 )
@@ -45,10 +47,6 @@ from transcribe_music.transcribe.part_selector import check_and_fit_range, selec
 def _default_output_path(default_stem: str, instrument: Instrument, artifact_dir: Path) -> Path:
     safe_stem = "".join(ch if ch.isalnum() or ch in ("-", "_") else "_" for ch in default_stem)
     return artifact_dir / f"{safe_stem}_{instrument.value}.musicxml"
-
-
-def _opening_container(part: music21.stream.Part) -> music21.stream.Stream:
-    return part.getElementsByClass(music21.stream.Measure).first() or part
 
 
 def _refine_initial_key_mode(
@@ -66,7 +64,7 @@ def _refine_initial_key_mode(
         (
             ks
             for part in parts
-            if (ks := _opening_container(part).getElementsByClass(music21.key.KeySignature).first())
+            if (ks := opening_container(part).getElementsByClass(music21.key.KeySignature).first())
             is not None
         ),
         None,
@@ -87,7 +85,7 @@ def _refine_initial_key_mode(
         return
 
     for part in parts:
-        container = _opening_container(part)
+        container = opening_container(part)
         for ks in list(container.getElementsByClass(music21.key.KeySignature)):
             if ks.sharps == analyzed.sharps:
                 off = ks.offset
@@ -100,8 +98,8 @@ def _resolve_export_title(
     input_path: Path,
     override_title: str | None,
 ) -> str:
-    if override_title and override_title.strip():
-        return override_title.strip()
+    if override_title:
+        return override_title
     existing = score.metadata.title.strip() if score.metadata and score.metadata.title else ""
     if existing and existing not in {input_path.name, input_path.stem} and not looks_like_raw_filename(existing):
         return existing
@@ -124,19 +122,7 @@ def _apply_score_transposition(
     dst_key = parse_key_spec(target_key)
     anchor = score.parts[0] if list(score.parts) else score
     first_ks = next(iter(anchor.recurse().getElementsByClass(music21.key.KeySignature)), None)
-
-    src_key: music21.key.Key | None = first_ks if isinstance(first_ks, music21.key.Key) else None
-    if src_key is None:
-        try:
-            analyzed = score.analyze("key")
-            if isinstance(analyzed, music21.key.Key) and (
-                first_ks is None or analyzed.sharps == first_ks.sharps
-            ):
-                src_key = analyzed
-        except Exception:  # noqa: BLE001 — non-fatal key heuristic
-            src_key = None
-    if src_key is None:
-        src_key = first_ks.asKey() if first_ks is not None else music21.key.Key("C")
+    src_key = resolve_initial_key(score, first_ks)
 
     if src_key.mode != dst_key.mode:
         src_label = f"{src_key.tonic.name.replace('-', 'b')} {src_key.mode}"
@@ -159,8 +145,9 @@ def _apply_score_transposition(
     if iv.semitones != 0:
         score.transpose(iv, inPlace=True)
     if not had_ks:
+        inserted_key = music21.key.Key(dst_key.tonic, src_key.mode)
         for part in score.parts:
-            _opening_container(part).insert(0.0, copy.deepcopy(dst_key))
+            opening_container(part).insert(0.0, copy.deepcopy(inserted_key))
     return iv.semitones != 0
 
 
@@ -216,12 +203,8 @@ def _produce_enrich_and_export(
     selected_capo: int | None = None
     if cfg.instrument in FRETTED_INSTRUMENTS and part0 is not None:
         existing_meta = get_guitar_track_meta(part0)
-        cur_open = (
-            existing_meta.open_string_midi
-            if existing_meta is not None
-            else INSTRUMENT_SPECS[cfg.instrument].open_string_midi
-        )
-        cur_capo = existing_meta.capo_fret if existing_meta is not None else 0
+        resolved_meta = resolve_fretted_meta(part0, cfg.instrument)
+        cur_open, cur_capo = resolved_meta.open_string_midi, resolved_meta.capo_fret
         if cfg.tuning is not None:
             new_open = parse_tuning_spec(cfg.tuning, cfg.instrument)
             tuning_changed = existing_meta is None or new_open != cur_open
@@ -274,13 +257,12 @@ def _produce_enrich_and_export(
     _refine_initial_key_mode(score, raw_score, is_midi=(backend == "midi"))
 
     resolved_title = _resolve_export_title(score, input_path, cfg.title)
-    resolved_composer = cfg.composer.strip() if cfg.composer and cfg.composer.strip() else None
     metrics, export_warnings = export_musicxml(
         score,
         output_path=export_path,
         instrument=cfg.instrument,
         title=resolved_title,
-        composer=resolved_composer,
+        composer=cfg.composer,
         guitar_staff=cfg.guitar_staff,
         repair_overflows=(source_type == SourceType.PDF),
     )

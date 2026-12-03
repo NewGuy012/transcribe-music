@@ -23,7 +23,10 @@ from transcribe_music.score_utils import (
     get_guitar_track_meta,
     iter_playable_notes,
     make_clef,
+    midi_label,
+    playable_midi_bounds,
     replace_or_insert_initial_clef,
+    resolve_fretted_meta,
     to_frac,
 )
 
@@ -182,11 +185,7 @@ def _score_part_for_instrument(
         score -= 20.0
 
     if info.pitch_min is not None and info.pitch_max is not None:
-        if instrument in FRETTED_INSTRUMENTS and guitar_meta is not None:
-            lo = min(guitar_meta.open_string_midi) + guitar_meta.capo_fret
-            hi = max(guitar_meta.open_string_midi) + guitar_meta.capo_fret + 24
-        else:
-            lo, hi = spec.midi_min, spec.midi_max
+        lo, hi = playable_midi_bounds(instrument, guitar_meta)
         if instrument in FRETTED_INSTRUMENTS and not is_sounding_pitch_source:
             lo, hi = lo - spec.transpose_semitones, hi - spec.transpose_semitones
         if info.pitch_min >= lo - 2 and info.pitch_max <= hi + 2:
@@ -382,10 +381,8 @@ def _adapt_fretted_part(
 
     pitches = [m for el in iter_playable_notes(part) for m in element_midis(el)]
     min_pitch = min(pitches) if pitches else None
-    meta = get_guitar_track_meta(part)
-    open_strings = meta.open_string_midi if meta is not None else spec.open_string_midi
-    capo_fret = meta.capo_fret if meta is not None else 0
-    written_floor = min(open_strings) + capo_fret - spec.transpose_semitones
+    meta = resolve_fretted_meta(part, instrument)
+    written_floor = min(meta.open_string_midi) + meta.capo_fret - spec.transpose_semitones
 
     needs_octave_up = is_sounding_pitch_source or (
         existing_transposition is None
@@ -406,10 +403,6 @@ def _adapt_fretted_part(
     part.atSoundingPitch = spec.transpose_semitones == 0
 
 
-def _midi_label(midi: int) -> str:
-    return music21.pitch.Pitch(midi=midi).nameWithOctave.replace("-", "b")
-
-
 def check_and_fit_range(
     score: music21.stream.Score,
     instrument: Instrument,
@@ -423,14 +416,9 @@ def check_and_fit_range(
         return
 
     spec = INSTRUMENT_SPECS[instrument]
-    if instrument in FRETTED_INSTRUMENTS:
-        meta = get_guitar_track_meta(parts[0])
-        open_strings = meta.open_string_midi if meta is not None else spec.open_string_midi
-        capo_fret = meta.capo_fret if meta is not None else 0
-        lo = min(open_strings) + capo_fret
-        hi = max(open_strings) + capo_fret + 24
-    else:
-        lo, hi = spec.midi_min, spec.midi_max
+    lo, hi = playable_midi_bounds(
+        instrument, resolve_fretted_meta(parts[0], instrument) if instrument in FRETTED_INSTRUMENTS else None
+    )
 
     def _sounding_offset(part: music21.stream.Part) -> int:
         if instrument in FRETTED_INSTRUMENTS and part.atSoundingPitch is False:
@@ -475,15 +463,15 @@ def check_and_fit_range(
             sounding_midis = [m + shift_st for m in sounding_midis]
             oov = [m for m in sounding_midis if m < lo or m > hi]
             warnings.append(
-                f"Shifted {spec.display_name} part {shift_st:+d} semitones to fit range ({_midi_label(lo)}..{_midi_label(hi)})."
+                f"Shifted {spec.display_name} part {shift_st:+d} semitones to fit range ({midi_label(lo)}..{midi_label(hi)})."
             )
 
     if oov:
         hint = "" if fit_range else " Try --fit-range or --transpose."
         warnings.append(
             f"{len(oov)} note(s) outside {spec.display_name} playable range "
-            f"({_midi_label(lo)}..{_midi_label(hi)}); span is "
-            f"{_midi_label(min(sounding_midis))}..{_midi_label(max(sounding_midis))}.{hint}"
+            f"({midi_label(lo)}..{midi_label(hi)}); span is "
+            f"{midi_label(min(sounding_midis))}..{midi_label(max(sounding_midis))}.{hint}"
         )
 
 
