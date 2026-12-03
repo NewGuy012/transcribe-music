@@ -9,7 +9,7 @@ from operator import itemgetter
 
 import music21
 
-from transcribe_music.models import Instrument
+from transcribe_music.models import ChordWindowMode, Instrument
 from transcribe_music.score_utils import element_midis, is_playable_note, iter_playable_notes
 
 _SHARP_ROOT_NAMES = ("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
@@ -22,7 +22,10 @@ _BASE_QUALITIES: list[tuple[str, tuple[int, ...], float]] = [
     ("7", (0, 4, 7, 10), 0.96),  # Dominant 7
     ("maj7", (0, 4, 7, 11), 0.92),  # Major 7
     ("m7", (0, 3, 7, 10), 0.96),  # Minor 7
-    ("dim", (0, 3, 6), 0.84),  # Diminished
+    ("dim", (0, 3, 6), 0.84),  # Diminished triad
+    ("dim7", (0, 3, 6, 9), 0.88),  # Diminished 7th
+    ("ø7", (0, 3, 6, 10), 0.90),  # Half-diminished 7th (m7b5)
+    ("aug", (0, 4, 8), 0.82),  # Augmented triad
 ]
 _GUITAR_QUALITIES: list[tuple[str, tuple[int, ...], float]] = [
     ("5", (0, 7), 0.90),  # Power chord
@@ -131,13 +134,95 @@ def _sharps_at_offset(
     return sig_timeline[max(0, idx)][1]
 
 
-def _compute_symbolic_chroma_by_window(
-    score: music21.stream.Score,
+def _chunk_span(start: float, end: float, step: float) -> list[tuple[float, float]]:
+    out: list[tuple[float, float]] = []
+    cur = start
+    while cur < end - 1e-6:
+        nxt = min(end, cur + step)
+        if nxt - cur > 1e-6:
+            out.append((cur, nxt))
+        cur = nxt
+    return out
+
+
+def _build_chord_windows(
+    anchor_part: music21.stream.Part,
+    fallback_ref_part: music21.stream.Part | None,
     total_beats: float,
     window_beats: float,
+    window_mode: ChordWindowMode,
+) -> list[tuple[float, float]]:
+    """Build barline-aligned [start, end) beat windows respecting active time signatures & pickups."""
+    measures = list(anchor_part.getElementsByClass(music21.stream.Measure))
+    if not measures and fallback_ref_part is not None:
+        measures = list(fallback_ref_part.getElementsByClass(music21.stream.Measure))
+
+    if not measures:
+        step = window_beats
+        if window_mode == ChordWindowMode.BAR:
+            step = 4.0
+        elif window_mode == ChordWindowMode.HALF_BAR:
+            step = 2.0
+        elif window_mode == ChordWindowMode.BEAT:
+            step = 1.0
+        return _chunk_span(0.0, total_beats, step) or [(0.0, total_beats)]
+
+    windows: list[tuple[float, float]] = []
+    active_ts = music21.meter.TimeSignature("4/4")
+    n_measures = len(measures)
+    for idx, m in enumerate(measures):
+        if (ts := m.getElementsByClass(music21.meter.TimeSignature).first()) is not None:
+            active_ts = ts
+        m_start = float(m.offset)
+        if idx + 1 < n_measures:
+            m_end = min(total_beats, float(measures[idx + 1].offset))
+        else:
+            m_end = max(total_beats, m_start + float(m.duration.quarterLength))
+        if m_end <= m_start + 1e-6:
+            continue
+
+        dur = m_end - m_start
+        full_bar = max(0.5, float(active_ts.barDuration.quarterLength))
+        beat_ql = max(0.25, float(active_ts.beatDuration.quarterLength))
+        beat_count = max(1, int(getattr(active_ts, "beatCount", round(full_bar / beat_ql))))
+
+        if window_mode == ChordWindowMode.BAR:
+            windows.append((m_start, m_end))
+        elif window_mode == ChordWindowMode.HALF_BAR:
+            if dur <= beat_ql + 1e-6 or dur < 0.75 * full_bar:
+                windows.append((m_start, m_end))
+            elif beat_count % 2 == 0:
+                mid = m_start + 0.5 * dur
+                windows.extend([(m_start, mid), (mid, m_end)])
+            else:
+                first_beats = (beat_count + 1) // 2
+                split_pt = min(m_end, m_start + first_beats * beat_ql)
+                if split_pt < m_end - 1e-6:
+                    windows.extend([(m_start, split_pt), (split_pt, m_end)])
+                else:
+                    windows.append((m_start, m_end))
+        elif window_mode == ChordWindowMode.BEAT:
+            windows.extend(_chunk_span(m_start, m_end, beat_ql))
+        else:
+            windows.extend(_chunk_span(m_start, m_end, window_beats))
+
+    if not windows:
+        return [(0.0, total_beats)]
+    if windows[0][0] > 1e-6:
+        windows.insert(0, (0.0, windows[0][0]))
+    if windows[-1][1] < total_beats - 1e-6:
+        windows.append((windows[-1][1], total_beats))
+    return windows
+
+
+def _compute_symbolic_chroma_by_window(
+    score: music21.stream.Score,
+    windows: list[tuple[float, float]],
 ) -> tuple[list[list[float]], list[int | None], list[float]]:
     """Accumulate pitch-class weights, lowest bass pitch class, and lowest bass duration per window."""
-    n_windows = max(1, math.ceil(total_beats / window_beats))
+    n_windows = len(windows)
+    starts = [w[0] for w in windows]
+    ends = [w[1] for w in windows]
     raw_chroma = [[0.0] * 12 for _ in range(n_windows)]
     lowest_midi: list[int | None] = [None] * n_windows
     lowest_dur: list[float] = [0.0] * n_windows
@@ -154,10 +239,10 @@ def _compute_symbolic_chroma_by_window(
         end = onset + dur
         midis = element_midis(el)
 
-        w_start = max(0, int(onset // window_beats))
-        w_end = min(n_windows - 1, int(max(onset, end - 1e-6) // window_beats))
+        w_start = max(0, bisect_right(starts, onset + 1e-6) - 1)
+        w_end = min(n_windows - 1, max(0, bisect_right(starts, max(onset, end - 1e-6)) - 1))
         for w in range(w_start, w_end + 1):
-            overlap = min(end, (w + 1) * window_beats) - max(onset, w * window_beats)
+            overlap = min(end, ends[w]) - max(onset, starts[w])
             if overlap <= 0:
                 continue
             row = raw_chroma[w]
@@ -226,6 +311,18 @@ def _viterbi_chords(
                 chroma[pc] >= 0.15 and pc not in tmpl.chord_pcs for pc in range(12)
             ):
                 sim -= 0.08
+            if tmpl.suffix == "dim7" and (
+                chroma[(tmpl.root_pc + 6) % 12] < 1e-3 or chroma[(tmpl.root_pc + 9) % 12] < 1e-3
+            ):
+                sim -= 0.12
+            if tmpl.suffix == "ø7" and (
+                chroma[(tmpl.root_pc + 6) % 12] < 1e-3 or chroma[(tmpl.root_pc + 10) % 12] < 1e-3
+            ):
+                sim -= 0.12
+            if tmpl.suffix == "aug" and (
+                chroma[(tmpl.root_pc + 8) % 12] < 1e-3 or chroma[(tmpl.root_pc + 7) % 12] >= 0.20
+            ):
+                sim -= 0.12
             row.append(sim)
         sims.append(row)
 
@@ -286,6 +383,7 @@ def annotate_chords(
     instrument: Instrument | None = None,
     include_slash_chords: bool = True,
     roman_numerals: bool = False,
+    window_mode: ChordWindowMode = ChordWindowMode.FIXED,
 ) -> music21.stream.Score:
     """Annotate score with smoothed <harmony> ChordSymbol objects and optional Roman numerals."""
     if not math.isfinite(window_beats) or window_beats <= 0.0:
@@ -314,9 +412,15 @@ def annotate_chords(
         ref_score, need_roman_key=roman_numerals
     )
 
-    chroma, bass_pcs, bass_durs = _compute_symbolic_chroma_by_window(
-        ref_score, total_beats, window_beats
+    fallback_ref_part = ref_score.parts[0] if ref_score.parts else None
+    windows = _build_chord_windows(
+        target_part,
+        fallback_ref_part,
+        total_beats,
+        window_beats,
+        ChordWindowMode(window_mode),
     )
+    chroma, bass_pcs, bass_durs = _compute_symbolic_chroma_by_window(ref_score, windows)
     templates = _GUITAR_TEMPLATES if instrument == Instrument.GUITAR else _BASE_TEMPLATES
     decoded = _viterbi_chords(chroma, bass_pcs=bass_pcs, templates=templates)
     measures = list(target_part.getElementsByClass(music21.stream.Measure))
@@ -330,13 +434,14 @@ def annotate_chords(
     m_idx = 0
     n_measures = len(measures)
     for w_idx, tmpl in enumerate(decoded):
-        beat_offset = w_idx * window_beats
+        beat_offset, w_end = windows[w_idx]
+        win_dur = max(0.25, w_end - beat_offset)
         sharps = _sharps_at_offset(sig_timeline, fallback_sharps, beat_offset)
         label = _format_window_label(
             tmpl,
             bass_pcs[w_idx],
             bass_durs[w_idx],
-            window_beats,
+            win_dur,
             sharps,
             include_slash_chords=include_slash_chords,
         )

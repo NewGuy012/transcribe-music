@@ -13,7 +13,7 @@ from transcribe_music.cli import main
 from transcribe_music.enrich.chords import annotate_chords
 from transcribe_music.enrich.fingering import apply_fingering
 from transcribe_music.export.musicxml import export_musicxml
-from transcribe_music.models import GuitarStaffMode, Instrument
+from transcribe_music.models import ChordWindowMode, GuitarStaffMode, Instrument
 from transcribe_music.score_utils import (
     GuitarTrackMeta,
     build_fretted_element,
@@ -124,6 +124,85 @@ def test_chords_key_enharmonics_slash_inversions_window_and_roman_numerals(tmp_p
     annotate_chords(s_bar, window_beats=4.0)
     assert len(list(s_beat.recurse().getElementsByClass(music21.harmony.ChordSymbol))) == 2
     assert len(list(s_bar.recurse().getElementsByClass(music21.harmony.ChordSymbol))) == 1
+
+
+def test_meter_aligned_chord_windows_and_extended_qualities(tmp_path: Path) -> None:
+    # Pickup 1-beat G4 in 4/4, then bar 2 C major (4 beats), bar 3 Am (4 beats) -> pickup must not drift
+    s_pickup = music21.stream.Score()
+    p_pickup = music21.stream.Part()
+    m0 = music21.stream.Measure(number=0)
+    m0.insert(0.0, music21.meter.TimeSignature("4/4"))
+    m0.append(music21.note.Note("G4", quarterLength=1.0))
+    m1 = music21.stream.Measure(number=1)
+    m1.append(music21.chord.Chord(["C3", "E4", "G4"], quarterLength=4.0))
+    m2 = music21.stream.Measure(number=2)
+    m2.append(music21.chord.Chord(["A2", "C4", "E4"], quarterLength=4.0))
+    p_pickup.append([m0, m1, m2])
+    s_pickup.insert(0, p_pickup)
+
+    s_fixed = copy.deepcopy(s_pickup)
+    annotate_chords(s_fixed, window_beats=2.0, window_mode=ChordWindowMode.FIXED)
+    bar_chords = [
+        (m.number, [h.figure for h in m.getElementsByClass(music21.harmony.ChordSymbol)])
+        for m in s_fixed.parts[0].getElementsByClass(music21.stream.Measure)
+    ]
+    assert bar_chords[1] == (1, ["C"]) and bar_chords[2] == (2, ["Am"])
+
+    # 3/4 waltz: bar 1 C, bar 2 F, bar 3 G7 -> ChordWindowMode.BAR aligns cleanly per 3-beat measure
+    s_waltz = make_part_score(
+        music21.chord.Chord(["C3", "E4", "G4"], quarterLength=3.0),
+        music21.chord.Chord(["F3", "A4", "C5"], quarterLength=3.0),
+        music21.chord.Chord(["G2", "B3", "D4", "F4"], quarterLength=3.0),
+        time_sig="3/4",
+        measured=True,
+    )
+    annotate_chords(s_waltz, window_mode=ChordWindowMode.BAR)
+    assert [
+        (m.number, [h.figure for h in m.getElementsByClass(music21.harmony.ChordSymbol)])
+        for m in s_waltz.parts[0].getElementsByClass(music21.stream.Measure)
+    ] == [(1, ["C"]), (2, ["F"]), (3, ["G7"])]
+
+    # HALF_BAR & BEAT modes split 3/4 cleanly into 2+1 and 1+1+1 without crossing barlines
+    s_half = make_part_score(
+        music21.chord.Chord(["C3", "E4", "G4"], quarterLength=2.0),
+        music21.chord.Chord(["G3", "B3", "D4"], quarterLength=1.0),
+        music21.chord.Chord(["C3", "E4", "G4"], quarterLength=3.0),
+        time_sig="3/4",
+        measured=True,
+    )
+    annotate_chords(s_half, window_mode=ChordWindowMode.HALF_BAR)
+    m1_syms = s_half.parts[0].getElementsByClass(music21.stream.Measure)[0].getElementsByClass(
+        music21.harmony.ChordSymbol
+    )
+    assert [(round(float(h.offset), 2), h.figure) for h in m1_syms] == [(0.0, "C"), (2.0, "G")]
+
+    s_beat_mode = make_part_score(
+        music21.chord.Chord(["C3", "E4", "G4"], quarterLength=1.0),
+        music21.chord.Chord(["F3", "A4", "C5"], quarterLength=1.0),
+        music21.chord.Chord(["G2", "B3", "D4"], quarterLength=1.0),
+        time_sig="3/4",
+        measured=True,
+    )
+    annotate_chords(s_beat_mode, window_mode=ChordWindowMode.BEAT)
+    assert [
+        h.figure
+        for h in s_beat_mode.parts[0].recurse().getElementsByClass(music21.harmony.ChordSymbol)
+    ] == ["C", "F", "G"]
+
+    # Extended qualities: Bdim7, Bø7 (half-diminished), Caug, and plain Bdim triad
+    s_ext = make_part_score(
+        music21.chord.Chord(["B2", "D4", "F4", "A-4"], quarterLength=4.0),
+        music21.chord.Chord(["B2", "D4", "F4", "A4"], quarterLength=4.0),
+        music21.chord.Chord(["C3", "E4", "G#4"], quarterLength=4.0),
+        music21.chord.Chord(["B2", "D4", "F4"], quarterLength=4.0),
+        measured=True,
+    )
+    annotate_chords(s_ext, window_mode=ChordWindowMode.BAR)
+    ext_xml = tmp_path / "extended_chords.musicxml"
+    metrics, warns = export_musicxml(s_ext, ext_xml, Instrument.PIANO)
+    assert not warns and metrics.chord_count == 4
+    kinds = [h.findtext("kind") for h in ET.parse(ext_xml).findall(".//harmony")]
+    assert kinds == ["diminished-seventh", "half-diminished", "augmented", "diminished"]
 
 
 def test_piano_fingering_notes_and_chords(tmp_path: Path) -> None:
