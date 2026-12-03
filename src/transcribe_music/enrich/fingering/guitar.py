@@ -1,27 +1,30 @@
-"""Biomechanical 6-string Guitar Viterbi fingering + TAB (string/fret) solver."""
+"""Biomechanical fretted-instrument Viterbi fingering + TAB (string/fret) and auto-capo solver."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from itertools import islice, product
+from typing import Literal
 
 import music21
 
 from transcribe_music.enrich.fingering.viterbi import (
     apply_string_articulations,
     pick_unique_string_candidates,
-    solve_viterbi,
+    solve_viterbi_with_cost,
 )
-from transcribe_music.models import INSTRUMENT_SPECS, Instrument
+from transcribe_music.models import FRETTED_INSTRUMENTS, INSTRUMENT_SPECS, Instrument
 from transcribe_music.score_utils import (
+    GuitarTrackMeta,
     element_midis,
     extract_tab_tags,
     get_guitar_track_meta,
     prepare_playable_notes,
+    set_guitar_track_meta,
 )
 
-_DEFAULT_GUITAR_OPEN_MIDI = INSTRUMENT_SPECS[Instrument.GUITAR].open_string_midi  # Strings 1..6
 _MAX_FRET = 24
+_AUTO_CAPO_MAX = 7
 
 
 @dataclass(frozen=True)
@@ -165,60 +168,45 @@ def _extract_locked_tab_poses(
     return [_assign_chord_fingers(pairs)]
 
 
-def annotate_guitar_fingering(
+def annotate_fretted_fingering(
     score: music21.stream.Score,
+    instrument: Instrument = Instrument.GUITAR,
     *,
     preserve_existing_tab: bool = True,
-) -> music21.stream.Score:
-    """Assign optimal guitar TAB (<string>, <fret>) and left-hand <fingering>."""
+    capo_override: int | Literal["auto"] | None = None,
+) -> tuple[music21.stream.Score, int | None]:
+    """Assign optimal fretted TAB (<string>, <fret>), left-hand <fingering>, and optional auto-capo."""
+    if instrument not in FRETTED_INSTRUMENTS:
+        raise ValueError(f"Unsupported fretted instrument: {instrument}")
     if not score.parts:
-        return score
+        return score, None
     part = score.parts[0]
     elements = prepare_playable_notes(part)
     if not elements:
-        return score
+        return score, None
 
+    spec = INSTRUMENT_SPECS[instrument]
     meta = get_guitar_track_meta(part)
-    open_strings = meta.open_string_midi if meta is not None else _DEFAULT_GUITAR_OPEN_MIDI
-    capo_fret = meta.capo_fret if meta is not None else 0
-    effective_open = tuple(m + capo_fret for m in open_strings)
+    open_strings = meta.open_string_midi if meta is not None else spec.open_string_midi
+    authored_capo = meta.capo_fret if meta is not None else 0
 
     first_clef = part.recurse().getElementsByClass(music21.clef.Clef).first()
     is_written_8vb = part.atSoundingPitch is False or isinstance(
-        first_clef, music21.clef.Treble8vbClef
+        first_clef, (music21.clef.Treble8vbClef, music21.clef.Bass8vbClef)
     )
     if is_written_8vb:
-        transpose = INSTRUMENT_SPECS[Instrument.GUITAR].transpose_semitones
-    elif part.atSoundingPitch is True or isinstance(first_clef, music21.clef.BassClef):
+        transpose = spec.transpose_semitones
+    elif part.atSoundingPitch is True or (
+        instrument == Instrument.GUITAR and isinstance(first_clef, music21.clef.BassClef)
+    ):
         transpose = 0
     else:
         pitches = [m for el in elements for m in element_midis(el)]
-        written_floor = min(effective_open) + 12
-        transpose = (
-            0
-            if pitches and min(pitches) < written_floor
-            else INSTRUMENT_SPECS[Instrument.GUITAR].transpose_semitones
-        )
+        written_floor = min(open_strings) + authored_capo + 12
+        transpose = 0 if pitches and min(pitches) < written_floor else spec.transpose_semitones
 
-    states_per_step: list[list[_GuitarPose]] = []
-    for el in elements:
-        locked = _extract_locked_tab_poses(el, len(effective_open)) if preserve_existing_tab else None
-        if locked is not None:
-            states_per_step.append(locked)
-        elif isinstance(el, music21.note.Note):
-            states_per_step.append(_single_note_poses(element_midis(el)[0] + transpose, effective_open))
-        else:
-            states_per_step.append(
-                _chord_poses([m + transpose for m in element_midis(el)], effective_open)
-            )
-
-    drop_types = (
-        music21.articulations.Fingering,
-        music21.articulations.StringIndication,
-        music21.articulations.FretIndication,
-    )
-    for el in elements:
-        el.articulations = [a for a in el.articulations if not isinstance(a, drop_types)]
+    sounding_events = [[m + transpose for m in element_midis(el)] for el in elements]
+    min_sounding = min((m for ev in sounding_events for m in ev), default=min(open_strings))
 
     def _unary(_step: int, pose: _GuitarPose) -> float:
         cost = 0.0
@@ -226,7 +214,7 @@ def annotate_guitar_fingering(
             cost += 0.35 * fret + (0.45 if finger == 4 else 0.0)
             if fret == 0:
                 cost -= 0.4
-            if 2 <= s_num <= 5:
+            if 2 <= s_num <= max(2, len(open_strings) - 1):
                 cost -= 0.1
         return cost + 0.5 * pose.span
 
@@ -245,11 +233,81 @@ def annotate_guitar_fingering(
 
         return 1.6 * shift + 0.25 * string_jump + same_finger_penalty
 
-    best_poses = solve_viterbi(states_per_step, _unary, _transition)
+    def _solve_for_capo(capo_fret: int, *, allow_locked: bool) -> tuple[list[_GuitarPose], float]:
+        effective_open = tuple(m + capo_fret for m in open_strings)
+        states_per_step: list[list[_GuitarPose]] = []
+        for el, sounding_midis in zip(elements, sounding_events, strict=True):
+            locked = (
+                _extract_locked_tab_poses(el, len(effective_open))
+                if allow_locked
+                else None
+            )
+            if locked is not None:
+                states_per_step.append(locked)
+            elif isinstance(el, music21.note.Note):
+                states_per_step.append(_single_note_poses(sounding_midis[0], effective_open))
+            else:
+                states_per_step.append(_chord_poses(sounding_midis, effective_open))
+        return solve_viterbi_with_cost(states_per_step, _unary, _transition)
+
+    if capo_override == "auto":
+        lowest_open = min(open_strings)
+        candidates = [0, *(c for c in range(1, _AUTO_CAPO_MAX + 1) if min_sounding >= lowest_open + c)]
+        best_capo = 0
+        best_poses: list[_GuitarPose] = []
+        best_score = float("inf")
+        n_els = len(elements)
+        for cand_capo in candidates:
+            poses, raw_cost = _solve_for_capo(cand_capo, allow_locked=False)
+            # Mild ergonomic penalty favors open/capo-0 unless a capo genuinely reduces left-hand effort
+            adj_cost = raw_cost + (0.04 * n_els + 0.25) * cand_capo
+            if adj_cost < best_score - 1e-6:
+                best_score = adj_cost
+                best_capo = cand_capo
+                best_poses = poses
+        chosen_capo = best_capo
+        reported_capo: int | None = best_capo
+        set_guitar_track_meta(
+            part, GuitarTrackMeta(open_string_midi=open_strings, capo_fret=chosen_capo)
+        )
+    elif capo_override is not None:
+        chosen_capo = int(capo_override)
+        reported_capo = chosen_capo
+        allow_locked = preserve_existing_tab and chosen_capo == authored_capo
+        best_poses, _ = _solve_for_capo(chosen_capo, allow_locked=allow_locked)
+        set_guitar_track_meta(
+            part, GuitarTrackMeta(open_string_midi=open_strings, capo_fret=chosen_capo)
+        )
+    else:
+        chosen_capo = authored_capo
+        reported_capo = chosen_capo if chosen_capo > 0 else None
+        best_poses, _ = _solve_for_capo(chosen_capo, allow_locked=preserve_existing_tab)
+
+    drop_types = (
+        music21.articulations.Fingering,
+        music21.articulations.StringIndication,
+        music21.articulations.FretIndication,
+    )
+    for el in elements:
+        el.articulations = [a for a in el.articulations if not isinstance(a, drop_types)]
+
     apply_string_articulations(elements, best_poses, include_fret=True)
     for el in elements:
         if any(isinstance(a, music21.articulations.Harmonic) for a in el.articulations):
             el.articulations = [
                 a for a in el.articulations if not isinstance(a, music21.articulations.Fingering)
             ]
-    return score
+    return score, reported_capo
+
+
+def annotate_guitar_fingering(
+    score: music21.stream.Score,
+    *,
+    preserve_existing_tab: bool = True,
+) -> music21.stream.Score:
+    """Assign optimal guitar TAB (<string>, <fret>) and left-hand <fingering>."""
+    return annotate_fretted_fingering(
+        score,
+        Instrument.GUITAR,
+        preserve_existing_tab=preserve_existing_tab,
+    )[0]

@@ -28,9 +28,15 @@ from transcribe_music.ingest import digital as digital_mod
 from transcribe_music.ingest.digital import inspect_digital_score, load_digital_score
 from transcribe_music.models import Instrument, OmrBackend, TranscriptionConfig
 from transcribe_music.pipeline import convert_music
-from transcribe_music.score_utils import extract_tab_tags
+from transcribe_music.score_utils import (
+    extract_tab_tags,
+    format_tuning_label,
+    parse_key_spec,
+    parse_tuning_spec,
+    slice_score_measures,
+)
 from transcribe_music.transcribe.omr_pdf import run_pdf_omr
-from transcribe_music.transcribe.part_selector import select_and_adapt_parts
+from transcribe_music.transcribe.part_selector import check_and_fit_range, select_and_adapt_parts
 
 
 def test_digital_formats_bridges_and_errors(
@@ -234,6 +240,52 @@ def test_part_selection_piano_midi_split_and_guitar_adaptation(tmp_path: Path) -
     assert [type(c).__name__ for c in authored_sel.score.parts[0].recurse().getElementsByClass(music21.clef.Clef)] == [
         "TrebleClef"
     ]
+
+    # Bass and Viola part auto-selection (skipping Bassoon/Flute distractors)
+    band_s = music21.stream.Score()
+    for pid, pname, inst, notes in (
+        ("Bsn", "Bassoon", music21.instrument.Bassoon(), ("C2", "G2")),
+        ("Bass", "Electric Bass", music21.instrument.ElectricBass(), ("E1", "A1")),
+        ("Vla", "Solo Viola", music21.instrument.Viola(), ("C3", "G3")),
+    ):
+        pt = music21.stream.Part(id=pid)
+        pt.partName = pname
+        pt.insert(0, inst)
+        for n in make_notes(notes, ql=2.0):
+            pt.append(n)
+        pt.makeMeasures(inPlace=True)
+        band_s.insert(0, pt)
+    assert "Electric Bass" in select_and_adapt_parts(band_s, Instrument.BASS, is_sounding_pitch_source=True).selected_part
+    assert "Solo Viola" in select_and_adapt_parts(band_s, Instrument.VIOLA, is_sounding_pitch_source=True).selected_part
+
+
+def test_tuning_key_measure_slice_and_range_fit() -> None:
+    assert format_tuning_label(parse_tuning_spec("drop-d", Instrument.GUITAR)) == "D2-A2-D3-G3-B3-E4"
+    assert format_tuning_label(parse_tuning_spec("5-string", Instrument.BASS)) == "B0-E1-A1-D2-G2"
+    assert parse_tuning_spec("D2 A2 D3 G3 A3 D4", Instrument.GUITAR) == (62, 57, 55, 50, 45, 38)
+    assert (parse_key_spec("F#m").tonic.name, parse_key_spec("F#m").mode) == ("F#", "minor")
+    assert (parse_key_spec("Bb").tonic.name, parse_key_spec("Bb").mode) == ("B-", "major")
+
+    # Slicing measures 2..3 carries forward active KeySignature, TimeSignature, and Clef
+    s_src = make_concerto_score()
+    s_sliced = slice_score_measures(s_src, 2, 2)
+    solo = s_sliced.parts[1]
+    solo_m = list(solo.getElementsByClass(music21.stream.Measure))
+    assert [m.number for m in solo_m] == [2]
+    assert solo_m[0].getElementsByClass(music21.meter.TimeSignature).first().ratioString == "4/4"
+    assert solo_m[0].getElementsByClass(music21.key.KeySignature).first().sharps == 2
+    assert isinstance(solo_m[0].getElementsByClass(music21.clef.Clef).first(), music21.clef.TenorClef)
+
+    # Range check warns on out-of-range notes and --fit-range shifts octaves to fit Violin
+    low_vln = make_part_score(*make_notes(("G2", "A2", "B2", "D3")), measured=True)
+    warn_only: list[str] = []
+    check_and_fit_range(copy.deepcopy(low_vln), Instrument.VIOLIN, fit_range=False, warnings=warn_only)
+    assert any("4 note(s) outside Violin playable range" in w for w in warn_only)
+
+    warn_fit: list[str] = []
+    check_and_fit_range(low_vln, Instrument.VIOLIN, fit_range=True, warnings=warn_fit)
+    assert any("Shifted Violin part +12 semitones" in w for w in warn_fit)
+    assert [n.pitch.nameWithOctave for n in low_vln.parts[0].recurse().notes] == ["G3", "A3", "B3", "D4"]
 
 
 def test_gp5_gpif_and_ascii_tab_parsers(

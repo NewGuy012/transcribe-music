@@ -10,7 +10,12 @@ from statistics import median
 import music21
 
 from transcribe_music.ingest.digital import summarize_score_parts
-from transcribe_music.models import INSTRUMENT_SPECS, Instrument, PartInfo
+from transcribe_music.models import (
+    FRETTED_INSTRUMENTS,
+    INSTRUMENT_SPECS,
+    Instrument,
+    PartInfo,
+)
 from transcribe_music.score_utils import (
     GuitarTrackMeta,
     element_midis,
@@ -37,10 +42,26 @@ _INSTRUMENT_KEYWORDS: dict[Instrument, tuple[str, ...]] = {
         "nylon",
         "steel",
     ),
+    Instrument.BASS: (
+        "bass guitar",
+        "electric bass",
+        "acoustic bass",
+        "fretless bass",
+        "slap bass",
+        "e-bass",
+        "contrabass",
+        "double bass",
+        "basso",
+        "basse",
+        "bajo",
+        "bass",
+    ),
     Instrument.VIOLIN: ("violin", "violino", "violine", "violon", "vln", "vl"),
+    Instrument.VIOLA: ("viola", "bratsche", "alto", "vla"),
     Instrument.CELLO: ("cello", "violoncello", "violoncelle", "vc"),
 }
 
+_BASS_FALSE_POSITIVES = ("bassoon", "clarinet", "trombone", "tuba", "drum", "sax")
 _ENSEMBLE_PENALTY_TOKENS = ("tutti", "ripieno", "orchestra", "continuo", "bassi", "rip.")
 
 
@@ -143,7 +164,10 @@ def _score_part_for_instrument(
         score += 100.0
         exact_match = True
 
-    if any(kw in haystack for kw in keywords):
+    is_bass_false_pos = instrument == Instrument.BASS and any(
+        tok in haystack for tok in _BASS_FALSE_POSITIVES
+    )
+    if not is_bass_false_pos and any(kw in haystack for kw in keywords):
         score += 80.0
         exact_match = True
 
@@ -158,13 +182,13 @@ def _score_part_for_instrument(
         score -= 20.0
 
     if info.pitch_min is not None and info.pitch_max is not None:
-        if instrument == Instrument.GUITAR and guitar_meta is not None:
+        if instrument in FRETTED_INSTRUMENTS and guitar_meta is not None:
             lo = min(guitar_meta.open_string_midi) + guitar_meta.capo_fret
             hi = max(guitar_meta.open_string_midi) + guitar_meta.capo_fret + 24
         else:
             lo, hi = spec.midi_min, spec.midi_max
-        if instrument == Instrument.GUITAR and not is_sounding_pitch_source:
-            lo, hi = lo + 12, hi + 12
+        if instrument in FRETTED_INSTRUMENTS and not is_sounding_pitch_source:
+            lo, hi = lo - spec.transpose_semitones, hi - spec.transpose_semitones
         if info.pitch_min >= lo - 2 and info.pitch_max <= hi + 2:
             score += 30.0
         else:
@@ -176,6 +200,8 @@ def _score_part_for_instrument(
         clef_l = info.clef.lower()
         if (
             (instrument == Instrument.CELLO and ("bass" in clef_l or "tenor" in clef_l))
+            or (instrument == Instrument.BASS and "bass" in clef_l)
+            or (instrument == Instrument.VIOLA and "alto" in clef_l)
             or (instrument == Instrument.VIOLIN and "treble" in clef_l and "8vb" not in clef_l)
             or (instrument == Instrument.GUITAR and "treble8vb" in clef_l)
         ):
@@ -339,12 +365,17 @@ def _split_single_part_piano(src_part: music21.stream.Part) -> tuple[music21.str
     return rh, lh
 
 
-def _adapt_guitar_part(
+def _adapt_fretted_part(
     part: music21.stream.Part,
+    instrument: Instrument,
     *,
     is_sounding_pitch_source: bool,
 ) -> None:
-    """Ensure Guitar part uses written 8vb pitches (E3=52 -> sounds E2=40) and Treble8vbClef."""
+    """Ensure Guitar/Bass parts use written 8vb pitches and Treble8vb/Bass8vb clef."""
+    spec = INSTRUMENT_SPECS[instrument]
+    target_clef_cls = (
+        music21.clef.Bass8vbClef if instrument == Instrument.BASS else music21.clef.Treble8vbClef
+    )
     inst = part.recurse().getElementsByClass(music21.instrument.Instrument).first()
     existing_transposition = getattr(inst, "transposition", None) if inst is not None else None
     first_clef = part.recurse().getElementsByClass(music21.clef.Clef).first()
@@ -352,29 +383,108 @@ def _adapt_guitar_part(
     pitches = [m for el in iter_playable_notes(part) for m in element_midis(el)]
     min_pitch = min(pitches) if pitches else None
     meta = get_guitar_track_meta(part)
-    written_floor = (
-        (min(meta.open_string_midi) + meta.capo_fret + 12) if meta is not None else 52
-    )
+    open_strings = meta.open_string_midi if meta is not None else spec.open_string_midi
+    capo_fret = meta.capo_fret if meta is not None else 0
+    written_floor = min(open_strings) + capo_fret - spec.transpose_semitones
 
     needs_octave_up = is_sounding_pitch_source or (
         existing_transposition is None
-        and not isinstance(first_clef, music21.clef.Treble8vbClef)
+        and not isinstance(first_clef, target_clef_cls)
         and min_pitch is not None
         and min_pitch < written_floor
     )
-    if needs_octave_up:
+    if needs_octave_up and spec.transpose_semitones != 0:
         for el in iter_playable_notes(part):
             for p in el.pitches:
-                p.midi += 12
+                p.midi -= spec.transpose_semitones
 
     replace_or_insert_initial_clef(
         part,
-        music21.clef.Treble8vbClef(),
-        force_replace=(
-            is_sounding_pitch_source or not isinstance(first_clef, music21.clef.Treble8vbClef)
-        ),
+        make_clef(spec.clef_mode),
+        force_replace=(is_sounding_pitch_source or not isinstance(first_clef, target_clef_cls)),
     )
-    part.atSoundingPitch = False
+    part.atSoundingPitch = spec.transpose_semitones == 0
+
+
+def _midi_label(midi: int) -> str:
+    return music21.pitch.Pitch(midi=midi).nameWithOctave.replace("-", "b")
+
+
+def check_and_fit_range(
+    score: music21.stream.Score,
+    instrument: Instrument,
+    *,
+    fit_range: bool,
+    warnings: list[str],
+) -> None:
+    """Warn on notes outside playable instrument bounds and optionally shift octaves to fit."""
+    parts = list(score.parts)
+    if not parts:
+        return
+
+    spec = INSTRUMENT_SPECS[instrument]
+    if instrument in FRETTED_INSTRUMENTS:
+        meta = get_guitar_track_meta(parts[0])
+        open_strings = meta.open_string_midi if meta is not None else spec.open_string_midi
+        capo_fret = meta.capo_fret if meta is not None else 0
+        lo = min(open_strings) + capo_fret
+        hi = max(open_strings) + capo_fret + 24
+    else:
+        lo, hi = spec.midi_min, spec.midi_max
+
+    def _sounding_offset(part: music21.stream.Part) -> int:
+        if instrument in FRETTED_INSTRUMENTS and part.atSoundingPitch is False:
+            return spec.transpose_semitones
+        return 0
+
+    sounding_midis = [
+        m + _sounding_offset(part)
+        for part in parts
+        for el in iter_playable_notes(part)
+        for m in element_midis(el)
+    ]
+    if not sounding_midis:
+        return
+
+    oov = [m for m in sounding_midis if m < lo or m > hi]
+    if fit_range and oov:
+        best_k = min(
+            (0, 1, -1, 2, -2),
+            key=lambda k: (
+                sum(1 for m in sounding_midis if (m + k * 12) < lo or (m + k * 12) > hi),
+                abs(k),
+            ),
+        )
+        if best_k != 0:
+            shift_st = best_k * 12
+            for part in parts:
+                for el in iter_playable_notes(part):
+                    for p in el.pitches:
+                        p.midi += shift_st
+                    el.articulations = [
+                        a
+                        for a in el.articulations
+                        if not isinstance(
+                            a,
+                            (
+                                music21.articulations.StringIndication,
+                                music21.articulations.FretIndication,
+                            ),
+                        )
+                    ]
+            sounding_midis = [m + shift_st for m in sounding_midis]
+            oov = [m for m in sounding_midis if m < lo or m > hi]
+            warnings.append(
+                f"Shifted {spec.display_name} part {shift_st:+d} semitones to fit range ({_midi_label(lo)}..{_midi_label(hi)})."
+            )
+
+    if oov:
+        hint = "" if fit_range else " Try --fit-range or --transpose."
+        warnings.append(
+            f"{len(oov)} note(s) outside {spec.display_name} playable range "
+            f"({_midi_label(lo)}..{_midi_label(hi)}); span is "
+            f"{_midi_label(min(sounding_midis))}..{_midi_label(max(sounding_midis))}.{hint}"
+        )
 
 
 def _apply_cello_auto_clefs(part: music21.stream.Part) -> None:
@@ -462,8 +572,8 @@ def select_and_adapt_parts(
         )
 
     part_copy = copy.deepcopy(parts[chosen_indices[0]])
-    if instrument == Instrument.GUITAR:
-        _adapt_guitar_part(part_copy, is_sounding_pitch_source=is_sounding_pitch_source)
+    if instrument in FRETTED_INSTRUMENTS:
+        _adapt_fretted_part(part_copy, instrument, is_sounding_pitch_source=is_sounding_pitch_source)
     else:
         replace_or_insert_initial_clef(
             part_copy,

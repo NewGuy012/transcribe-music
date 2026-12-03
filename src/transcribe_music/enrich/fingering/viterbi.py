@@ -12,15 +12,15 @@ class _HasNotesPose(Protocol):
     notes_pose: tuple[tuple[int, int, int | str], ...]
 
 
-def solve_viterbi[S](
+def solve_viterbi_with_cost[S](
     states_per_step: Sequence[Sequence[S]],
     unary_cost: Callable[[int, S], float],
     transition_cost: Callable[[int, S, S], float],
-) -> list[S]:
-    """Find minimum-cost state sequence across T steps in O(sum(S_t * S_{t-1}))."""
+) -> tuple[list[S], float]:
+    """Find minimum-cost state sequence across T steps in O(sum(S_t * S_{t-1})) and return total cost."""
     n_steps = len(states_per_step)
     if n_steps == 0:
-        return []
+        return [], 0.0
     for step_idx, candidates in enumerate(states_per_step):
         if not candidates:
             raise ValueError(f"Empty state candidates at step {step_idx}")
@@ -51,10 +51,20 @@ def solve_viterbi[S](
 
     chosen_idx = [0] * n_steps
     chosen_idx[-1] = min(range(len(prev_dp)), key=prev_dp.__getitem__)
+    best_total = prev_dp[chosen_idx[-1]]
     for t in range(n_steps - 1, 0, -1):
         chosen_idx[t - 1] = back[t][chosen_idx[t]]
 
-    return [states_per_step[t][chosen_idx[t]] for t in range(n_steps)]
+    return [states_per_step[t][chosen_idx[t]] for t in range(n_steps)], best_total
+
+
+def solve_viterbi[S](
+    states_per_step: Sequence[Sequence[S]],
+    unary_cost: Callable[[int, S], float],
+    transition_cost: Callable[[int, S, S], float],
+) -> list[S]:
+    """Find minimum-cost state sequence across T steps in O(sum(S_t * S_{t-1}))."""
+    return solve_viterbi_with_cost(states_per_step, unary_cost, transition_cost)[0]
 
 
 def pick_unique_string_candidates[T](

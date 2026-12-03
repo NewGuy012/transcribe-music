@@ -11,7 +11,7 @@ from conftest import make_notes, make_part_score, make_progression_score
 
 from transcribe_music.cli import main
 from transcribe_music.enrich.chords import annotate_chords
-from transcribe_music.enrich.fingering import apply_fingering
+from transcribe_music.enrich.fingering import apply_fingering, apply_fingering_with_meta
 from transcribe_music.export.musicxml import export_musicxml
 from transcribe_music.models import ChordWindowMode, GuitarStaffMode, Instrument
 from transcribe_music.score_utils import (
@@ -461,3 +461,56 @@ def test_violin_and_cello_fingering_including_thumb_position(tmp_path: Path) -> 
     root_cel = ET.parse(cel_xml).getroot()
     assert all(f.text in {"0", "1", "2", "3", "4", "T"} for f in root_cel.findall(".//technical/fingering"))
     assert all(st.text in {"1", "2", "3", "4"} for st in root_cel.findall(".//technical/string"))
+
+
+def test_viola_bass_and_auto_capo_fingering() -> None:
+    # Viola uses Alto C3-G3-D4-A4 open strings
+    s_vla = make_part_score(
+        *make_notes(("C3", "D3", "E3", "F3", "G3", "A3", "D4", "A4")),
+        clef=music21.clef.AltoClef(),
+        measured=True,
+    )
+    apply_fingering(s_vla, Instrument.VIOLA)
+    vla_tags = [extract_tab_tags(n)[0] for n in s_vla.parts[0].recurse().notes]
+    assert vla_tags[0] == [4] and vla_tags[-1] == [1]
+
+    # Bass 4-string uses E1-A1-D2-G2 sounding strings (written 8vb E2-A2-D3-G3)
+    s_bass = make_part_score(
+        *make_notes(("E2", "A2", "D3", "G3", "A3")),
+        clef=music21.clef.Bass8vbClef(),
+        measured=True,
+    )
+    s_bass.parts[0].atSoundingPitch = False
+    apply_fingering(s_bass, Instrument.BASS)
+    assert [extract_tab_tags(n) for n in s_bass.parts[0].recurse().notes] == [
+        ([4], [0]),
+        ([3], [0]),
+        ([2], [0]),
+        ([1], [0]),
+        ([1], [2]),
+    ]
+
+    # Auto-capo selects capo=0 on open C/G chords and capo > 0 on high barre-heavy Bb/Eb piece
+    s_open = make_part_score(
+        music21.chord.Chord(["C3", "E3", "G3", "C4", "E4"], quarterLength=2.0),
+        music21.chord.Chord(["E2", "B2", "E3", "G#3", "B3", "E4"], quarterLength=2.0),
+        measured=True,
+    )
+    _, capo_open = apply_fingering_with_meta(
+        s_open, Instrument.GUITAR, preserve_existing_tab=False, capo_override="auto"
+    )
+    assert capo_open == 0
+
+    s_barre = make_part_score(
+        music21.chord.Chord(["B-2", "F3", "B-3", "D4", "F4"], quarterLength=2.0),
+        music21.chord.Chord(["E-3", "B-3", "E-4", "G4"], quarterLength=2.0),
+        music21.chord.Chord(["F3", "C4", "F4", "A4"], quarterLength=2.0),
+        music21.chord.Chord(["B-2", "F3", "B-3", "D4", "F4"], quarterLength=2.0),
+        measured=True,
+    )
+    _, capo_barre = apply_fingering_with_meta(
+        s_barre, Instrument.GUITAR, preserve_existing_tab=False, capo_override="auto"
+    )
+    assert capo_barre is not None and capo_barre > 0
+    meta = s_barre.parts[0].editorial.get("guitar_meta")
+    assert isinstance(meta, dict) and meta["capo_fret"] == capo_barre

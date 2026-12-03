@@ -12,7 +12,7 @@ from transcribe_music.enrich.fingering.viterbi import (
     pick_unique_string_candidates,
     solve_viterbi,
 )
-from transcribe_music.models import INSTRUMENT_SPECS, Instrument
+from transcribe_music.models import BOWED_STRING_INSTRUMENTS, INSTRUMENT_SPECS, Instrument
 from transcribe_music.score_utils import element_midis, prepare_playable_notes
 
 
@@ -114,8 +114,8 @@ def annotate_bowed_string_fingering(
     score: music21.stream.Score,
     instrument: Instrument,
 ) -> music21.stream.Score:
-    """Assign ergonomic 4-string fingerings and string numbers for Violin or Cello."""
-    if instrument not in (Instrument.VIOLIN, Instrument.CELLO):
+    """Assign ergonomic 4-string fingerings and string numbers for Violin, Viola, or Cello."""
+    if instrument not in BOWED_STRING_INSTRUMENTS:
         raise ValueError(f"Unsupported bowed string instrument: {instrument}")
     if not score.parts:
         return score
