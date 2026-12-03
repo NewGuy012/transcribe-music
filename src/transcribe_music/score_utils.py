@@ -211,6 +211,10 @@ def slice_score_measures(
                 kept.append(m)
 
         if not kept:
+            for m in measures:
+                part.remove(m)
+            for sp in list(part.getElementsByClass(music21.spanner.Spanner)):
+                part.remove(sp)
             continue
         total_kept += len(kept)
 

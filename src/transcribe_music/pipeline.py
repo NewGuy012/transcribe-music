@@ -11,23 +11,35 @@ from pathlib import Path
 import music21
 
 from transcribe_music.enrich.chords import annotate_chords
-from transcribe_music.enrich.fingering import apply_fingering
+from transcribe_music.enrich.fingering import apply_fingering_with_meta
 from transcribe_music.export.musicxml import (
     export_musicxml,
     format_score_title,
     looks_like_raw_filename,
+    render_score_with_musescore,
+    write_mxl_from_musicxml,
 )
 from transcribe_music.ingest._io import copy_file_safe
 from transcribe_music.ingest.digital import load_digital_score
 from transcribe_music.models import (
+    FRETTED_INSTRUMENTS,
+    INSTRUMENT_SPECS,
     Instrument,
     SourceType,
     TranscriptionConfig,
     TranscriptionResult,
 )
+from transcribe_music.score_utils import (
+    GuitarTrackMeta,
+    get_guitar_track_meta,
+    parse_key_spec,
+    parse_tuning_spec,
+    set_guitar_track_meta,
+    slice_score_measures,
+)
 from transcribe_music.storage.catalog import CatalogStore, compute_job_hash, hash_file
 from transcribe_music.transcribe.omr_pdf import run_pdf_omr
-from transcribe_music.transcribe.part_selector import select_and_adapt_parts
+from transcribe_music.transcribe.part_selector import check_and_fit_range, select_and_adapt_parts
 
 
 def _default_output_path(default_stem: str, instrument: Instrument, artifact_dir: Path) -> Path:
@@ -96,6 +108,62 @@ def _resolve_export_title(
     return format_score_title(existing or input_path.stem)
 
 
+def _apply_score_transposition(
+    score: music21.stream.Score,
+    transpose_semitones: int,
+    target_key: str | None,
+    warnings: list[str],
+) -> bool:
+    """Transpose `score` in place by semitones or to `target_key`, returning True if pitch changed."""
+    if target_key is None:
+        if transpose_semitones == 0:
+            return False
+        score.transpose(transpose_semitones, inPlace=True)
+        return True
+
+    dst_key = parse_key_spec(target_key)
+    anchor = score.parts[0] if list(score.parts) else score
+    first_ks = next(iter(anchor.recurse().getElementsByClass(music21.key.KeySignature)), None)
+
+    src_key: music21.key.Key | None = first_ks if isinstance(first_ks, music21.key.Key) else None
+    if src_key is None:
+        try:
+            analyzed = score.analyze("key")
+            if isinstance(analyzed, music21.key.Key) and (
+                first_ks is None or analyzed.sharps == first_ks.sharps
+            ):
+                src_key = analyzed
+        except Exception:  # noqa: BLE001 — non-fatal key heuristic
+            src_key = None
+    if src_key is None:
+        src_key = first_ks.asKey() if first_ks is not None else music21.key.Key("C")
+
+    if src_key.mode != dst_key.mode:
+        src_label = f"{src_key.tonic.name.replace('-', 'b')} {src_key.mode}"
+        dst_label = dst_key.tonic.name.replace("-", "b")
+        warnings.append(
+            f"Source key is {src_label}; transposing to tonic {dst_label} preserving original mode intervals."
+        )
+
+    s_pitch = music21.pitch.Pitch(src_key.tonic.name, octave=4)
+    d_pitch = music21.pitch.Pitch(dst_key.tonic.name, octave=4)
+    iv = music21.interval.Interval(s_pitch, d_pitch)
+    while iv.semitones > 6:
+        d_pitch.octave -= 1
+        iv = music21.interval.Interval(s_pitch, d_pitch)
+    while iv.semitones < -6:
+        d_pitch.octave += 1
+        iv = music21.interval.Interval(s_pitch, d_pitch)
+
+    had_ks = bool(list(score.recurse().getElementsByClass(music21.key.KeySignature)))
+    if iv.semitones != 0:
+        score.transpose(iv, inPlace=True)
+    if not had_ks:
+        for part in score.parts:
+            _opening_container(part).insert(0.0, copy.deepcopy(dst_key))
+    return iv.semitones != 0
+
+
 def _produce_enrich_and_export(
     input_path: Path,
     source_type: SourceType,
@@ -122,6 +190,17 @@ def _produce_enrich_and_export(
         load_warnings = loaded.warnings
         is_sounding = loaded.is_sounding_pitch_source
 
+    warnings = [*load_warnings]
+    if cfg.measures is not None:
+        raw_score = slice_score_measures(raw_score, cfg.measures[0], cfg.measures[1])
+
+    transposed_nonzero = _apply_score_transposition(
+        raw_score,
+        cfg.transpose_semitones,
+        cfg.target_key,
+        warnings,
+    )
+
     selected = select_and_adapt_parts(
         raw_score,
         instrument=cfg.instrument,
@@ -129,7 +208,34 @@ def _produce_enrich_and_export(
         is_sounding_pitch_source=is_sounding,
     )
     score = selected.score
-    warnings = [*load_warnings, *selected.warnings]
+    warnings.extend(selected.warnings)
+
+    part0 = score.parts[0] if list(score.parts) else None
+    tuning_changed = False
+    capo_changed = False
+    selected_capo: int | None = None
+    if cfg.instrument in FRETTED_INSTRUMENTS and part0 is not None:
+        existing_meta = get_guitar_track_meta(part0)
+        cur_open = (
+            existing_meta.open_string_midi
+            if existing_meta is not None
+            else INSTRUMENT_SPECS[cfg.instrument].open_string_midi
+        )
+        cur_capo = existing_meta.capo_fret if existing_meta is not None else 0
+        if cfg.tuning is not None:
+            new_open = parse_tuning_spec(cfg.tuning, cfg.instrument)
+            tuning_changed = existing_meta is None or new_open != cur_open
+            cur_open = new_open
+        if isinstance(cfg.capo, int):
+            capo_changed = cfg.capo != cur_capo
+            cur_capo = cfg.capo
+            selected_capo = cur_capo
+        elif cur_capo > 0:
+            selected_capo = cur_capo
+        if tuning_changed or capo_changed:
+            set_guitar_track_meta(part0, GuitarTrackMeta(open_string_midi=cur_open, capo_fret=cur_capo))
+
+    check_and_fit_range(score, cfg.instrument, fit_range=cfg.fit_range, warnings=warnings)
 
     if cfg.enrich_chords:
         try:
@@ -141,18 +247,27 @@ def _produce_enrich_and_export(
                 instrument=cfg.instrument,
                 include_slash_chords=cfg.include_slash_chords,
                 roman_numerals=cfg.roman_numerals,
+                window_mode=cfg.chord_window_mode,
             )
         except Exception as exc:  # noqa: BLE001 — non-fatal fallback
             warnings.append(f"Chord enrichment skipped safely: {exc}")
 
     if cfg.enrich_fingering:
         try:
-            apply_fingering(
+            _, capo_from_solver = apply_fingering_with_meta(
                 score,
                 cfg.instrument,
                 preserve_existing=cfg.preserve_existing_fingering,
-                preserve_existing_tab=cfg.preserve_existing_tab,
+                preserve_existing_tab=(
+                    cfg.preserve_existing_tab
+                    and not transposed_nonzero
+                    and not tuning_changed
+                    and not capo_changed
+                ),
+                capo_override=cfg.capo,
             )
+            if capo_from_solver is not None:
+                selected_capo = capo_from_solver
         except Exception as exc:  # noqa: BLE001 — non-fatal fallback
             warnings.append(f"Fingering enrichment skipped safely: {exc}")
 
@@ -185,11 +300,33 @@ def _produce_enrich_and_export(
         fingering_count=metrics.fingering_count,
         backend=backend,
         selected_part=selected.selected_part,
+        selected_capo=selected_capo,
         warnings=warnings,
     )
     if store is not None:
         store.record_job(result=result, config=cfg)
     return result
+
+
+def _deliver_output_and_render(
+    src_xml: Path,
+    final_out: Path,
+    cfg: TranscriptionConfig,
+    *,
+    already_written: bool = False,
+) -> Path | None:
+    if not already_written:
+        if final_out.suffix.lower() == ".mxl":
+            write_mxl_from_musicxml(src_xml, final_out)
+        else:
+            copy_file_safe(src_xml, final_out)
+    if cfg.render_format is not None:
+        return render_score_with_musescore(
+            final_out,
+            cfg.render_format,
+            final_out.with_suffix(f".{cfg.render_format.value}"),
+        )
+    return None
 
 
 def convert_music(
@@ -212,6 +349,11 @@ def convert_music(
     if cfg.instrument != inst:
         cfg = replace(cfg, instrument=inst)
 
+    if cfg.target_key is not None:
+        parse_key_spec(cfg.target_key)
+    if cfg.tuning is not None:
+        parse_tuning_spec(cfg.tuning, cfg.instrument)
+
     job_hash = compute_job_hash(source_type, hash_file(path), cfg)
 
     store = CatalogStore(cfg.cache_dir) if cfg.use_cache else None
@@ -221,18 +363,22 @@ def convert_music(
             if output_path is not None
             else _default_output_path(path.stem, inst, store.artifact_dir(job_hash))
         )
-        copy_file_safe(cached.musicxml_path, final_out)
+        rendered = _deliver_output_and_render(cached.musicxml_path, final_out, cfg)
         return replace(
             cached,
             musicxml_path=final_out,
+            rendered_path=rendered,
             elapsed_sec=round(time.perf_counter() - t_start, 3),
         )
 
     if store is None and output_path is not None:
+        final_out = Path(output_path)
         with tempfile.TemporaryDirectory(prefix="tm_work_") as tmp_dir:
-            return _produce_enrich_and_export(
-                path, source_type, job_hash, cfg, Path(tmp_dir), Path(output_path), None, t_start
+            res = _produce_enrich_and_export(
+                path, source_type, job_hash, cfg, Path(tmp_dir), final_out, None, t_start
             )
+            rendered = _deliver_output_and_render(final_out, final_out, cfg, already_written=True)
+            return replace(res, rendered_path=rendered)
 
     artifact_dir = (
         store.artifact_dir(job_hash)
@@ -245,5 +391,5 @@ def convert_music(
         path, source_type, job_hash, cfg, artifact_dir, canonical_out, store, t_start
     )
     final_out = Path(output_path) if output_path is not None else canonical_out
-    copy_file_safe(canonical_out, final_out)
-    return replace(result, musicxml_path=final_out)
+    rendered = _deliver_output_and_render(canonical_out, final_out, cfg)
+    return replace(result, musicxml_path=final_out, rendered_path=rendered)

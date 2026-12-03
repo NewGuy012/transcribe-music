@@ -19,8 +19,10 @@ from conftest import (
 )
 
 from transcribe_music import (
+    ChordWindowMode,
     GuitarStaffMode,
     Instrument,
+    RenderFormat,
     TranscriptionConfig,
     convert_music,
     inspect_score,
@@ -177,3 +179,100 @@ def test_end_to_end_guitar_staff_modes_and_cli(
 
     assert main(["cache", "clear", "--cache-dir", str(cache_dir)]) == 0
     assert "Cleared 3 job records" in capsys.readouterr().out
+
+
+def test_end_to_end_viola_bass_mxl_transpose_and_pipeline_features(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # Bass Guitar 4-line TAB + Bass 8vb BOTH staff + .mxl export + mocked PDF render
+    bass_mid = tmp_path / "bass_line.mid"
+    make_part_score(
+        *make_notes(("E1", "G1", "A1", "B1", "D2", "E2", "G2", "E1")),
+        instrument=music21.instrument.ElectricBass(),
+        measured=True,
+    ).write("midi", fp=str(bass_mid))
+
+    monkeypatch.setattr("transcribe_music.export.musicxml.find_musescore_executable", lambda: "/usr/bin/mscore")
+    monkeypatch.setattr(
+        "subprocess.run",
+        lambda cmd, **_kw: (
+            Path(cmd[cmd.index("-o") + 1]).write_bytes(b"%PDF"),
+            SimpleNamespace(returncode=0, stderr="", stdout=""),
+        )[1],
+    )
+    bass_mxl = tmp_path / "bass_both.mxl"
+    res_bass = convert_music(
+        bass_mid,
+        Instrument.BASS,
+        output_path=bass_mxl,
+        config=TranscriptionConfig(
+            instrument=Instrument.BASS,
+            guitar_staff=GuitarStaffMode.BOTH,
+            chord_window_mode=ChordWindowMode.BAR,
+            render_format=RenderFormat.PDF,
+            cache_dir=tmp_path / ".cache_new",
+        ),
+    )
+    assert res_bass.musicxml_path == bass_mxl and bass_mxl.is_file()
+    assert res_bass.rendered_path == tmp_path / "bass_both.pdf" and res_bass.rendered_path.is_file()
+    import zipfile
+
+    with zipfile.ZipFile(bass_mxl) as zf:
+        bass_root = ET.fromstring(zf.read("score.musicxml"))
+    assert bass_root.findtext(".//attributes/staves") == "2"
+    assert bass_root.findtext(".//attributes/clef[@number='1']/sign") == "F"
+    assert bass_root.findtext(".//attributes/clef[@number='1']/clef-octave-change") == "-1"
+    assert bass_root.findtext(".//attributes/staff-details[@number='2']/staff-lines") == "4"
+    assert next(
+        n.findtext("notations/technical/string")
+        for n in bass_root.findall(".//note")
+        if n.findtext("staff") == "2"
+    ) == "4"
+
+    # Viola + --measures + --key transposition from C major to G major
+    src_xml = tmp_path / "viola_src.musicxml"
+    s_src = make_part_score(
+        *make_notes(("C3", "D3", "E3", "F3", "G3", "A3", "B3", "C4")),
+        key_fifths=0,
+        time_sig="4/4",
+        clef=music21.clef.AltoClef(),
+        measured=True,
+    )
+    s_src.write("musicxml", fp=str(src_xml))
+    vla_out = tmp_path / "viola_m2_g.musicxml"
+    res_vla = convert_music(
+        src_xml,
+        Instrument.VIOLA,
+        output_path=vla_out,
+        config=TranscriptionConfig(
+            instrument=Instrument.VIOLA,
+            measures=(2, 2),
+            target_key="G",
+            use_cache=False,
+        ),
+    )
+    assert res_vla.measure_count == 1 and res_vla.note_count == 4
+    vla_root = ET.parse(vla_out).getroot()
+    assert vla_root.findtext(".//measure[1]/attributes/clef/sign") == "C"
+    assert vla_root.findtext(".//measure[1]/attributes/clef/line") == "3"
+    assert vla_root.findtext(".//measure[1]/attributes/key/fifths") == "1"
+    assert [n.findtext("pitch/step") for n in vla_root.findall(".//note")] == ["D", "E", "F", "G"]
+
+    # Guitar --tuning drop-d + --capo auto + --transpose 2 on GP5 recomputes TAB cleanly
+    gp5_in = write_gp5_file(tmp_path / "capo_study.gp5", notes=((5, 0), (5, 2), (4, 0), (3, 0)))
+    gtr_out = tmp_path / "gtr_recomp.musicxml"
+    res_gtr = convert_music(
+        gp5_in,
+        Instrument.GUITAR,
+        output_path=gtr_out,
+        config=TranscriptionConfig(
+            instrument=Instrument.GUITAR,
+            tuning="drop-d",
+            capo="auto",
+            transpose_semitones=2,
+            use_cache=False,
+        ),
+    )
+    assert res_gtr.selected_capo is not None
+    gtr_root = ET.parse(gtr_out).getroot()
+    assert gtr_root.findtext(".//staff-details/staff-tuning[@line='1']/tuning-step") == "D"

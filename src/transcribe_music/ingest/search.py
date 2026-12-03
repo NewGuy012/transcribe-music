@@ -34,7 +34,7 @@ from transcribe_music.ingest.digital import (
 )
 from transcribe_music.ingest.gp_catalog import extract_gp_catalog_member, search_gp_catalog
 from transcribe_music.ingest.pdmx import extract_pdmx_member, search_pdmx_catalog
-from transcribe_music.models import Instrument, ScoreSearchResult
+from transcribe_music.models import FRETTED_INSTRUMENTS, Instrument, ScoreSearchResult
 
 logger = logging.getLogger(__name__)
 
@@ -395,7 +395,7 @@ def _search_music21_corpus(query: str) -> list[dict[str, Any]]:
 
 
 def _is_guitar_intent(q_tokens: list[str], instrument: Instrument | None) -> bool:
-    return instrument == Instrument.GUITAR or "guitar" in q_tokens or "tab" in q_tokens
+    return instrument in FRETTED_INSTRUMENTS or "guitar" in q_tokens or "bass" in q_tokens or "tab" in q_tokens
 
 
 def _effective_format_priority(ext: str, guitar_intent: bool, default: float = 0.0) -> float:

@@ -5,7 +5,9 @@ from __future__ import annotations
 import copy
 import math
 import re
+import subprocess
 import xml.etree.ElementTree as ET
+import zipfile
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
@@ -13,11 +15,18 @@ from pathlib import Path
 import music21
 
 from transcribe_music.ingest._io import atomic_write_path
-from transcribe_music.models import INSTRUMENT_SPECS, GuitarStaffMode, Instrument
+from transcribe_music.models import (
+    FRETTED_INSTRUMENTS,
+    INSTRUMENT_SPECS,
+    GuitarStaffMode,
+    Instrument,
+    RenderFormat,
+)
 from transcribe_music.score_utils import (
     GuitarTrackMeta,
     coerce_to_score,
     fill_stream_rest_gaps,
+    find_musescore_executable,
     get_guitar_track_meta,
     is_playable_note,
     make_clef,
@@ -41,7 +50,9 @@ class ExportMetrics:
 _INSTRUMENT_FACTORIES = {
     Instrument.PIANO: music21.instrument.Piano,
     Instrument.GUITAR: music21.instrument.AcousticGuitar,
+    Instrument.BASS: music21.instrument.ElectricBass,
     Instrument.VIOLIN: music21.instrument.Violin,
+    Instrument.VIOLA: music21.instrument.Viola,
     Instrument.CELLO: music21.instrument.Violoncello,
 }
 _UNEXPORTABLE_DURATION_TYPES = frozenset({"inexpressible", "zero", "2048th", "duplex-maxima"})
@@ -478,8 +489,10 @@ def normalize_score_structure(
         if measures:
             first_m = measures[0]
             first_clef = first_m.getElementsByClass(music21.clef.Clef).first()
-            force_clef = instrument == Instrument.GUITAR and not isinstance(
-                first_clef, music21.clef.Treble8vbClef
+            force_clef = (
+                instrument == Instrument.GUITAR and not isinstance(first_clef, music21.clef.Treble8vbClef)
+            ) or (
+                instrument == Instrument.BASS and not isinstance(first_clef, music21.clef.Bass8vbClef)
             )
             replace_or_insert_initial_clef(
                 part, make_clef(spec.clef_mode, idx), force_replace=force_clef
@@ -732,6 +745,8 @@ def _apply_guitar_staff_layout(
     root: ET.Element,
     guitar_staff: GuitarStaffMode,
     guitar_meta: GuitarTrackMeta,
+    *,
+    instrument: Instrument = Instrument.GUITAR,
 ) -> bool:
     parts = root.findall("part")
     if not parts:
@@ -741,10 +756,8 @@ def _apply_guitar_staff_layout(
     if not measures:
         return False
 
-    is_nonstandard = (
-        guitar_meta.open_string_midi != INSTRUMENT_SPECS[Instrument.GUITAR].open_string_midi
-        or guitar_meta.capo_fret > 0
-    )
+    default_open = INSTRUMENT_SPECS[instrument].open_string_midi
+    is_nonstandard = guitar_meta.open_string_midi != default_open or guitar_meta.capo_fret > 0
     if guitar_staff == GuitarStaffMode.NOTATION and not is_nonstandard:
         return False
 
@@ -785,6 +798,8 @@ def _apply_guitar_staff_layout(
     clefs = first_attrs.findall("clef")
     if clefs:
         clefs[0].set("number", "1")
+    elif instrument == Instrument.BASS:
+        _add_clef_el(first_attrs, "F", 4, octave_change=-1, number=1)
     else:
         _add_clef_el(first_attrs, "G", 2, octave_change=-1, number=1)
     _add_clef_el(first_attrs, "TAB", 5, number=2)
@@ -934,6 +949,7 @@ def _validate_part_measures(parts: list[ET.Element]) -> None:
 def _postprocess_and_validate_xml(
     xml_path: Path,
     *,
+    instrument: Instrument = Instrument.GUITAR,
     guitar_staff: GuitarStaffMode = GuitarStaffMode.NOTATION,
     guitar_meta: GuitarTrackMeta | None = None,
 ) -> ExportMetrics:
@@ -946,7 +962,10 @@ def _postprocess_and_validate_xml(
     changed = _redistribute_chord_technical_tags(root)
     changed = _normalize_power_chord_harmonies(root) or changed
     if guitar_meta is not None:
-        changed = _apply_guitar_staff_layout(root, guitar_staff, guitar_meta) or changed
+        changed = (
+            _apply_guitar_staff_layout(root, guitar_staff, guitar_meta, instrument=instrument)
+            or changed
+        )
     changed = _apply_multivoice_fingering_placement(root) or changed
     if changed:
         ET.indent(tree, space="  ")
@@ -984,6 +1003,68 @@ def _postprocess_and_validate_xml(
     )
 
 
+def _write_mxl_zip(xml_path: Path, dest_zip: Path) -> None:
+    container_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        "<container>\n"
+        "  <rootfiles>\n"
+        '    <rootfile full-path="score.musicxml"/>\n'
+        "  </rootfiles>\n"
+        "</container>\n"
+    )
+    with zipfile.ZipFile(dest_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("META-INF/container.xml", container_xml)
+        zf.writestr("score.musicxml", xml_path.read_bytes())
+
+
+def write_mxl_from_musicxml(xml_path: Path, mxl_path: Path) -> Path:
+    """Package an uncompressed .musicxml file into a compressed .mxl archive atomically."""
+    mxl_path = Path(mxl_path)
+    mxl_path.parent.mkdir(parents=True, exist_ok=True)
+    with atomic_write_path(mxl_path) as tmp_mxl:
+        _write_mxl_zip(Path(xml_path), tmp_mxl)
+    return mxl_path
+
+
+def render_score_with_musescore(
+    score_path: Path | str,
+    render_format: RenderFormat | str,
+    output_path: Path | None = None,
+) -> Path:
+    """Render an exported .musicxml/.mxl score via MuseScore Studio CLI (pdf/png/svg/mp3/wav)."""
+    src = Path(score_path)
+    if not src.is_file():
+        raise FileNotFoundError(f"Score file not found for rendering: {src}")
+    fmt = RenderFormat(render_format)
+    mscore_bin = find_musescore_executable()
+    if mscore_bin is None:
+        raise RuntimeError(
+            f"Rendering to {fmt.value.upper()} requires MuseScore Studio CLI ('mscore'), "
+            "which was not found. Install MuseScore 4 or omit --render."
+        )
+
+    target = Path(output_path) if output_path is not None else src.with_suffix(f".{fmt.value}")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    proc = subprocess.run(
+        [mscore_bin, str(src.resolve()), "-o", str(target.resolve())],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    if proc.returncode != 0:
+        detail = proc.stderr.strip() or proc.stdout.strip() or "unknown error"
+        raise RuntimeError(f"MuseScore failed rendering {src.name} to {fmt.value}: {detail}")
+
+    if target.is_file():
+        return target
+    if fmt in {RenderFormat.PNG, RenderFormat.SVG}:
+        pages = sorted(target.parent.glob(f"{target.stem}*{target.suffix}"))
+        if pages:
+            return pages[0]
+    raise RuntimeError(f"MuseScore completed without producing expected {target.name} output.")
+
+
 def export_musicxml(
     score: music21.stream.Score,
     output_path: Path,
@@ -994,17 +1075,17 @@ def export_musicxml(
     guitar_staff: GuitarStaffMode = GuitarStaffMode.NOTATION,
     repair_overflows: bool = False,
 ) -> tuple[ExportMetrics, list[str]]:
-    """Normalize, serialize, and validate a MusicXML score with graceful fallback."""
+    """Normalize, serialize, and validate a MusicXML (.musicxml or .mxl) score atomically."""
     warnings: list[str] = []
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
     guitar_meta: GuitarTrackMeta | None = None
-    if instrument == Instrument.GUITAR:
+    if instrument in FRETTED_INSTRUMENTS:
         part0 = score.parts[0] if list(score.parts) else None
         guitar_meta = (
             (get_guitar_track_meta(part0) if part0 is not None else None)
-            or GuitarTrackMeta(open_string_midi=INSTRUMENT_SPECS[Instrument.GUITAR].open_string_midi)
+            or GuitarTrackMeta(open_string_midi=INSTRUMENT_SPECS[instrument].open_string_midi)
         )
 
     normalized = normalize_score_structure(
@@ -1015,17 +1096,26 @@ def export_musicxml(
         repair_overflows=repair_overflows,
         warnings=warnings,
     )
+    is_mxl = output_path.suffix.lower() == ".mxl"
     with atomic_write_path(output_path) as tmp_path:
+        xml_stage = tmp_path.with_suffix(".xml.stage") if is_mxl else tmp_path
         try:
-            normalized.write("musicxml", fp=str(tmp_path))
-        except (music21.exceptions21.Music21Exception, OSError, ValueError, TypeError) as exc:
-            warnings.append(f"Enrichment tag fallback triggered during MusicXML write: {exc}")
-            _strip_non_note_articulations(normalized)
-            normalized.write("musicxml", fp=str(tmp_path))
+            try:
+                normalized.write("musicxml", fp=str(xml_stage))
+            except (music21.exceptions21.Music21Exception, OSError, ValueError, TypeError) as exc:
+                warnings.append(f"Enrichment tag fallback triggered during MusicXML write: {exc}")
+                _strip_non_note_articulations(normalized)
+                normalized.write("musicxml", fp=str(xml_stage))
 
-        metrics = _postprocess_and_validate_xml(
-            tmp_path,
-            guitar_staff=guitar_staff,
-            guitar_meta=guitar_meta,
-        )
+            metrics = _postprocess_and_validate_xml(
+                xml_stage,
+                instrument=instrument,
+                guitar_staff=guitar_staff,
+                guitar_meta=guitar_meta,
+            )
+            if is_mxl:
+                _write_mxl_zip(xml_stage, tmp_path)
+        finally:
+            if is_mxl:
+                xml_stage.unlink(missing_ok=True)
     return metrics, warnings

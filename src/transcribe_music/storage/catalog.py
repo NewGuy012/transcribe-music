@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from transcribe_music.models import (
+    FRETTED_INSTRUMENTS,
     Instrument,
     SourceType,
     TranscriptionConfig,
@@ -33,11 +34,19 @@ CREATE TABLE IF NOT EXISTS jobs (
     fingering_count INTEGER NOT NULL,
     backend TEXT,
     selected_part TEXT,
+    selected_capo INTEGER,
     elapsed_sec REAL NOT NULL,
     warnings_json TEXT NOT NULL,
     created_at TEXT NOT NULL
 );
 """
+
+
+def _ensure_jobs_schema(con: sqlite3.Connection) -> None:
+    con.execute(_SCHEMA_SQL)
+    cols = {row[1] for row in con.execute("PRAGMA table_info(jobs)").fetchall()}
+    if "selected_capo" not in cols:
+        con.execute("ALTER TABLE jobs ADD COLUMN selected_capo INTEGER")
 
 
 def hash_file(path: Path) -> str:
@@ -55,23 +64,31 @@ def compute_job_hash(
     config: TranscriptionConfig,
 ) -> str:
     """Compute a deterministic cache key for a score conversion/OMR job."""
+    is_fretted = config.instrument in FRETTED_INSTRUMENTS
     payload = {
-        "pipeline_version": "v8",
+        "pipeline_version": "v9",
         "source_type": source_type.value,
         "source_identity": source_identity,
         "instrument": config.instrument.value,
         "part": config.part,
         "title": config.title,
         "composer": config.composer,
+        "measures": list(config.measures) if config.measures is not None else None,
+        "transpose_semitones": config.transpose_semitones,
+        "target_key": config.target_key,
+        "fit_range": config.fit_range,
+        "tuning": config.tuning if is_fretted else None,
+        "capo": config.capo if is_fretted else None,
         "enrich_chords": config.enrich_chords,
         "chord_window_beats": config.chord_window_beats if config.enrich_chords else None,
+        "chord_window_mode": config.chord_window_mode.value if config.enrich_chords else None,
         "include_slash_chords": config.include_slash_chords if config.enrich_chords else None,
         "roman_numerals": config.roman_numerals if config.enrich_chords else None,
         "enrich_fingering": config.enrich_fingering,
         "preserve_existing_chords": config.preserve_existing_chords,
         "preserve_existing_fingering": config.preserve_existing_fingering,
-        "preserve_existing_tab": config.preserve_existing_tab if config.instrument == Instrument.GUITAR else None,
-        "guitar_staff": config.guitar_staff.value if config.instrument == Instrument.GUITAR else None,
+        "preserve_existing_tab": config.preserve_existing_tab if is_fretted else None,
+        "guitar_staff": config.guitar_staff.value if is_fretted else None,
         "quantize_divisors": list(config.quantize_divisors),
         "pdf_dpi": config.pdf_dpi if source_type == SourceType.PDF else None,
         "omr_backend": config.omr_backend.value if source_type == SourceType.PDF else None,
@@ -102,7 +119,7 @@ class CatalogStore:
                     """
                     SELECT job_hash, source_type, source_ref, instrument, musicxml_path,
                            measure_count, note_count, chord_count, fingering_count,
-                           elapsed_sec, warnings_json, backend, selected_part
+                           elapsed_sec, warnings_json, backend, selected_part, selected_capo
                     FROM jobs
                     WHERE job_hash = ?
                     """,
@@ -141,6 +158,7 @@ class CatalogStore:
                 fingering_count=int(row[8]),
                 backend=row[11],
                 selected_part=row[12],
+                selected_capo=int(row[13]) if row[13] is not None else None,
                 warnings=[str(w) for w in warnings],
             )
         except (ValueError, TypeError):
@@ -154,14 +172,15 @@ class CatalogStore:
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         now = datetime.now(UTC).replace(tzinfo=None).isoformat(timespec="seconds")
         with open_sqlite(self.db_path, wal=True) as con:
-            con.execute(_SCHEMA_SQL)
+            _ensure_jobs_schema(con)
             con.execute(
                 """
                 INSERT OR REPLACE INTO jobs (
                     job_hash, source_type, source_ref, instrument,
                     config_json, musicxml_path, measure_count, note_count, chord_count,
-                    fingering_count, backend, selected_part, elapsed_sec, warnings_json, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    fingering_count, backend, selected_part, selected_capo,
+                    elapsed_sec, warnings_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 [
                     result.job_hash,
@@ -176,6 +195,7 @@ class CatalogStore:
                     result.fingering_count,
                     result.backend,
                     result.selected_part,
+                    result.selected_capo,
                     result.elapsed_sec,
                     json.dumps(result.warnings),
                     now,

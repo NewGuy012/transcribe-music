@@ -316,11 +316,16 @@ def search_pdmx_catalog(
         logger.debug("PDMX SQLite query failed: %s", exc)
         return []
 
-    inst_keywords = (
-        ("guitar", "gtr")
-        if instrument == Instrument.GUITAR
-        else ((instrument.value,) if instrument is not None else ())
-    )
+    if instrument == Instrument.GUITAR:
+        inst_keywords: tuple[str, ...] = ("guitar", "gtr")
+    elif instrument == Instrument.BASS:
+        inst_keywords = ("bass", "electric bass", "contrabass")
+    elif instrument == Instrument.VIOLA:
+        inst_keywords = ("viola", "alto")
+    elif instrument is not None:
+        inst_keywords = (instrument.value,)
+    else:
+        inst_keywords = ()
 
     records: list[dict[str, Any]] = []
     for mxl_rel, mid_rel, title, composer, genres, n_tracks, rating, is_best_unique, tracks, tags in rows:

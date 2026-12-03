@@ -5,7 +5,9 @@ from __future__ import annotations
 import builtins
 import copy
 import xml.etree.ElementTree as ET
+import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import music21
 import pytest
@@ -16,10 +18,14 @@ from transcribe_music.export.musicxml import (
     _postprocess_and_validate_xml,
     export_musicxml,
     format_score_title,
+    render_score_with_musescore,
 )
+from transcribe_music.ingest.digital import load_digital_score
 from transcribe_music.models import (
+    ChordWindowMode,
     GuitarStaffMode,
     Instrument,
+    RenderFormat,
     SourceType,
     TranscriptionConfig,
     TranscriptionResult,
@@ -227,17 +233,120 @@ def test_export_atomic_rollback_and_guitar_meta(
 
     guitar_hashes = {
         compute_job_hash(SourceType.DIGITAL, "abc", TranscriptionConfig(instrument=Instrument.GUITAR, **kw))
-        for kw in ({}, {"guitar_staff": GuitarStaffMode.TAB}, {"preserve_existing_tab": False})
+        for kw in (
+            {},
+            {"guitar_staff": GuitarStaffMode.TAB},
+            {"preserve_existing_tab": False},
+            {"tuning": "drop-d"},
+            {"capo": "auto"},
+            {"capo": 2},
+        )
     }
-    assert len(guitar_hashes) == 3
+    assert len(guitar_hashes) == 6
 
     piano_hashes = {
         compute_job_hash(SourceType.DIGITAL, "abc", TranscriptionConfig(instrument=Instrument.PIANO, **kw))
-        for kw in ({}, {"chord_window_beats": 1.0}, {"include_slash_chords": False}, {"roman_numerals": True})
+        for kw in (
+            {},
+            {"chord_window_beats": 1.0},
+            {"chord_window_mode": ChordWindowMode.BAR},
+            {"include_slash_chords": False},
+            {"roman_numerals": True},
+            {"transpose_semitones": 2},
+            {"target_key": "G"},
+            {"measures": (1, 4)},
+            {"fit_range": True},
+        )
     }
-    assert len(piano_hashes) == 4
+    assert len(piano_hashes) == 9
     with pytest.raises(ValueError, match="chord_window_beats"):
         TranscriptionConfig(instrument=Instrument.PIANO, chord_window_beats=0.0)
+    with pytest.raises(ValueError, match="target_key"):
+        TranscriptionConfig(instrument=Instrument.PIANO, transpose_semitones=2, target_key="G")
+    with pytest.raises(ValueError, match="fretted instruments"):
+        TranscriptionConfig(instrument=Instrument.PIANO, tuning="drop-d")
+
+
+def test_mxl_export_musescore_render_and_sqlite_migration(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    score = make_part_score(*make_notes(["C4", "E4", "G4", "C5"]), measured=True)
+    out_mxl = tmp_path / "exported.mxl"
+    metrics, warnings = export_musicxml(score, out_mxl, Instrument.VIOLA, title="Viola MXL")
+    assert not warnings and metrics.note_count == 4
+    with zipfile.ZipFile(out_mxl) as zf:
+        assert "META-INF/container.xml" in zf.namelist()
+        assert "score.musicxml" in zf.namelist()
+    loaded = load_digital_score(out_mxl)
+    assert loaded.format_name == "mxl" and len(list(loaded.score.recurse().notes)) == 4
+
+    monkeypatch.setattr("transcribe_music.export.musicxml.find_musescore_executable", lambda: None)
+    with pytest.raises(RuntimeError, match="MuseScore Studio CLI"):
+        render_score_with_musescore(out_mxl, RenderFormat.PDF)
+
+    monkeypatch.setattr("transcribe_music.export.musicxml.find_musescore_executable", lambda: "/usr/bin/mscore")
+
+    def _fake_render(cmd: list[str], **_kwargs: object) -> SimpleNamespace:
+        target = Path(cmd[cmd.index("-o") + 1])
+        if target.suffix == ".png":
+            target.with_name(f"{target.stem}-1.png").write_bytes(b"PNG")
+        else:
+            target.write_bytes(b"%PDF-1.4")
+        return SimpleNamespace(returncode=0, stderr="", stdout="")
+
+    monkeypatch.setattr("subprocess.run", _fake_render)
+    pdf_out = render_score_with_musescore(out_mxl, RenderFormat.PDF)
+    png_out = render_score_with_musescore(out_mxl, RenderFormat.PNG)
+    assert pdf_out.name == "exported.pdf" and pdf_out.is_file()
+    assert png_out.name == "exported-1.png" and png_out.is_file()
+
+    # Legacy SQLite table without selected_capo migrates smoothly on write
+    legacy_cache = tmp_path / ".legacy_cache"
+    legacy_cache.mkdir(parents=True)
+    store = CatalogStore(legacy_cache)
+    with open_sqlite(store.db_path) as con:
+        con.execute(
+            """
+            CREATE TABLE jobs (
+                job_hash TEXT PRIMARY KEY,
+                source_type TEXT NOT NULL,
+                source_ref TEXT NOT NULL,
+                instrument TEXT NOT NULL,
+                config_json TEXT NOT NULL,
+                musicxml_path TEXT NOT NULL,
+                measure_count INTEGER NOT NULL,
+                note_count INTEGER NOT NULL,
+                chord_count INTEGER NOT NULL,
+                fingering_count INTEGER NOT NULL,
+                backend TEXT,
+                selected_part TEXT,
+                elapsed_sec REAL NOT NULL,
+                warnings_json TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+    cfg = TranscriptionConfig(instrument=Instrument.GUITAR, capo=2, cache_dir=legacy_cache)
+    jh = compute_job_hash(SourceType.DIGITAL, "x", cfg)
+    art = store.artifact_dir(jh) / "x.musicxml"
+    art.write_text("<score-partwise/>", encoding="utf-8")
+    store.record_job(
+        TranscriptionResult(
+            job_hash=jh,
+            source_type=SourceType.DIGITAL,
+            source_ref="x.musicxml",
+            instrument=Instrument.GUITAR,
+            musicxml_path=art,
+            measure_count=1,
+            note_count=1,
+            chord_count=0,
+            fingering_count=1,
+            selected_capo=2,
+        ),
+        cfg,
+    )
+    cached = store.get_cached_job(jh)
+    assert cached is not None and cached.selected_capo == 2
 
 
 def test_title_casing_metadata_overrides_and_key_mode_refinement(tmp_path: Path) -> None:
