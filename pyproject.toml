@@ -14,8 +14,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-pdf = ["pymupdf"]
+pdf = ["pypdfium2"]
 gp = ["pyguitarpro"]
+
+[dependency-groups]
 dev = [
     "pytest",
     "ruff",

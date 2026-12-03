@@ -133,12 +133,33 @@ def write_mxl_bytes(score: music21.stream.Score, tmp_path: Path) -> bytes:
 
 
 def write_pdf_file(path: Path, labels: tuple[str, ...] = ("Page 1", "Page 2")) -> Path:
-    pymupdf = pytest.importorskip("pymupdf")
-    doc = pymupdf.open()
-    for label in labels:
-        doc.new_page().insert_text((72, 72), label)
-    doc.save(str(path))
-    doc.close()
+    """Write a minimal valid multi-page PDF without requiring external PDF libraries."""
+    page_ids = [3 + 2 * i for i in range(len(labels))]
+    kids = " ".join(f"{pid} 0 R" for pid in page_ids)
+    objs = [
+        b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+        f"2 0 obj\n<< /Type /Pages /Kids [{kids}] /Count {len(labels)} >>\nendobj\n".encode(),
+    ]
+    for idx, label in enumerate(labels):
+        pid, cid = 3 + 2 * idx, 4 + 2 * idx
+        stream = f"BT /F1 12 Tf 72 720 Td ({label}) Tj ET".encode("latin-1")
+        objs.append(
+            f"{pid} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents {cid} 0 R >>\nendobj\n".encode()
+        )
+        objs.append(
+            f"{cid} 0 obj\n<< /Length {len(stream)} >>\nstream\n".encode() + stream + b"\nendstream\nendobj\n"
+        )
+    buf = bytearray(b"%PDF-1.4\n")
+    offsets = [0]
+    for obj in objs:
+        offsets.append(len(buf))
+        buf.extend(obj)
+    xref_pos = len(buf)
+    buf.extend(f"xref\n0 {len(offsets)}\n0000000000 65535 f \n".encode())
+    for off in offsets[1:]:
+        buf.extend(f"{off:010d} 00000 n \n".encode())
+    buf.extend(f"trailer\n<< /Size {len(offsets)} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode())
+    path.write_bytes(bytes(buf))
     return path
 
 

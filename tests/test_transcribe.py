@@ -458,7 +458,7 @@ def test_pdf_omr_audiveris_and_guitar_tab_guard(
 
     monkeypatch.setattr("subprocess.run", _fake_tab_only_homr)
     _, _, tab_only_warns = run_pdf_omr(pdf_path, tmp_path / "w_tabonly", Instrument.GUITAR, dpi=150)
-    assert any("guitar TAB or unrecognized staves" in w for w in tab_only_warns)
+    assert any("TAB or unrecognized staves" in w for w in tab_only_warns)
 
 
 def test_pdf_omr_overfull_measure_recovery(

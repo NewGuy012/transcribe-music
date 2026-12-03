@@ -5,12 +5,13 @@ from __future__ import annotations
 import copy
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import Literal
 
 import music21
 
-from transcribe_music.models import Instrument, OmrBackend
+from transcribe_music.models import FRETTED_INSTRUMENTS, Instrument, OmrBackend
 from transcribe_music.score_utils import coerce_to_score, find_executable, iter_playable_notes
 
 
@@ -23,32 +24,38 @@ def render_pdf_pages(
     if not (150 <= dpi <= 600):
         raise ValueError(f"dpi must be between 150 and 600, got {dpi}")
     pdf_path = Path(pdf_path)
-    if not pdf_path.exists():
+    if not pdf_path.is_file():
         raise FileNotFoundError(f"PDF file not found: {pdf_path}")
     if pdf_path.suffix.lower() != ".pdf":
         raise ValueError(f"Sheet music input must be a .pdf file, got: {pdf_path.suffix}")
 
     try:
-        import pymupdf
+        import pypdfium2 as pdfium
     except ImportError as exc:
         raise RuntimeError(
-            "PDF OMR fallback requires the optional 'pdf' extra (`pymupdf`). "
+            "PDF OMR fallback requires the optional 'pdf' extra (`pypdfium2`). "
             "Install with: uv sync --extra pdf"
         ) from exc
 
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    matrix = pymupdf.Matrix(dpi / 72.0, dpi / 72.0)
+    scale = dpi / 72.0
     image_paths: list[Path] = []
 
-    with pymupdf.open(str(pdf_path)) as doc:
+    doc = pdfium.PdfDocument(str(pdf_path))
+    try:
         if len(doc) == 0:
             raise ValueError(f"PDF has zero pages: {pdf_path}")
         for idx, page in enumerate(doc, start=1):
-            pix = page.get_pixmap(matrix=matrix, colorspace=pymupdf.csRGB, alpha=False)
-            page_path = out_dir / f"page_{idx:03d}.png"
-            pix.save(str(page_path))
-            image_paths.append(page_path)
+            bitmap = page.render(scale=scale)
+            try:
+                page_path = out_dir / f"page_{idx:03d}.png"
+                bitmap.to_pil().convert("RGB").save(str(page_path))
+                image_paths.append(page_path)
+            finally:
+                bitmap.close()
+    finally:
+        doc.close()
 
     return image_paths
 
@@ -135,7 +142,8 @@ def _build_homr_command(image_paths: list[Path]) -> list[str]:
         raise RuntimeError(
             "PDF OMR fallback requires 'homr' or 'uvx' to run homr[cpu] in an isolated environment."
         )
-    return [uvx_bin, "--python", "3.14", "--from", "homr[cpu]==0.7.1", "homr", *resolved]
+    py_ver = f"{sys.version_info.major}.{sys.version_info.minor}"
+    return [uvx_bin, "--python", py_ver, "--from", "homr[cpu]==0.7.1", "homr", *resolved]
 
 
 def _run_homr_batch(image_paths: list[Path], work_dir: Path) -> list[Path]:
@@ -228,12 +236,12 @@ def _is_omr_tab_part(part: music21.stream.Part) -> bool:
     if any(isinstance(c, music21.clef.TabClef) for c in part.recurse().getElementsByClass(music21.clef.Clef)):
         return True
     return any(
-        getattr(sl, "staffLines", None) == 6
+        getattr(sl, "staffLines", None) in {4, 6}
         for sl in part.recurse().getElementsByClass(music21.layout.StaffLayout)
     )
 
 
-def _filter_guitar_omr_tab_staves(score: music21.stream.Score, warnings: list[str]) -> None:
+def _filter_fretted_omr_tab_staves(score: music21.stream.Score, warnings: list[str]) -> None:
     parts = list(score.parts)
     if not parts:
         return
@@ -247,7 +255,7 @@ def _filter_guitar_omr_tab_staves(score: music21.stream.Score, warnings: list[st
         )
     elif not notation_parts:
         warnings.append(
-            "PDF appears to contain guitar TAB or unrecognized staves; prefer digital .gp/.gp5/.tab/.mxl input for exact TAB accuracy."
+            "PDF appears to contain guitar/bass TAB or unrecognized staves; prefer digital .gp/.gp5/.tab/.mxl input for exact TAB accuracy."
         )
 
 
@@ -258,8 +266,8 @@ def _finalize_omr_score(
     warnings: list[str],
 ) -> music21.stream.Score:
     score = stitch_musicxml_pages(xml_paths, instrument=instrument, title=title)
-    if instrument == Instrument.GUITAR:
-        _filter_guitar_omr_tab_staves(score, warnings)
+    if instrument in FRETTED_INSTRUMENTS:
+        _filter_fretted_omr_tab_staves(score, warnings)
     return score
 
 

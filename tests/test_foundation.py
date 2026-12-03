@@ -108,12 +108,12 @@ def test_pdf_rasterization_and_missing_extra_hint(
 
     real_import = builtins.__import__
 
-    def _block_pymupdf(name: str, *args: object, **kwargs: object) -> object:
-        if name == "pymupdf":
-            raise ImportError("No module named 'pymupdf'")
+    def _block_pypdfium2(name: str, *args: object, **kwargs: object) -> object:
+        if name == "pypdfium2":
+            raise ImportError("No module named 'pypdfium2'")
         return real_import(name, *args, **kwargs)
 
-    monkeypatch.setattr(builtins, "__import__", _block_pymupdf)
+    monkeypatch.setattr(builtins, "__import__", _block_pypdfium2)
     with pytest.raises(RuntimeError, match="uv sync --extra pdf"):
         render_pdf_pages(pdf_path, tmp_path / "pages_err", dpi=150)
 
