@@ -106,7 +106,12 @@ class CatalogStore:
         self.db_path = self.cache_dir / "catalog.sqlite"
 
     def artifact_dir(self, job_hash: str) -> Path:
-        path = self.artifacts_dir / job_hash
+        if not job_hash or "/" in job_hash or "\\" in job_hash or job_hash in {".", ".."}:
+            raise ValueError(f"Invalid job_hash: {job_hash!r}")
+        root = self.artifacts_dir.resolve()
+        path = (root / job_hash).resolve()
+        if not path.is_relative_to(root) or path == root:
+            raise ValueError(f"Unsafe artifact path for job_hash: {job_hash!r}")
         path.mkdir(parents=True, exist_ok=True)
         return path
 
@@ -213,7 +218,7 @@ class CatalogStore:
                            measure_count, note_count, chord_count, fingering_count,
                            backend, selected_part, elapsed_sec, musicxml_path, created_at
                     FROM jobs
-                    ORDER BY created_at DESC
+                    ORDER BY created_at DESC, rowid DESC
                     LIMIT ?
                     """,
                     [limit],

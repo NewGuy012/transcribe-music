@@ -267,7 +267,7 @@ def test_cli_search_and_http_redirect_security_guards(
         _fake_opener(
             b"PK",
             "https://example.com/score.mxl",
-            headers={"Content-Length": str(search_mod._MAX_DOWNLOAD_BYTES + 1)},
+            headers={"Content-Length": str(io_mod.MAX_MEMBER_BYTES + 1)},
         ),
     )
     with pytest.raises(ValueError, match="safety limit"):

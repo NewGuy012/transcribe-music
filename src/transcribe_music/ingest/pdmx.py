@@ -15,10 +15,10 @@ from transcribe_music.ingest._io import (
     copy_file_safe,
     download_https_stream,
     normalize_ascii,
+    prepare_catalog_dir,
     read_bounded_tar_member,
     resolve_catalog_dir,
     safe_resolve_member_path,
-    save_catalog_dir,
     tokenize_ascii_query,
 )
 from transcribe_music.models import Instrument
@@ -73,16 +73,6 @@ def _csv_str(row: dict[str, str | None], key: str) -> str | None:
     return None if not raw or raw == "NA" else raw
 
 
-def _csv_int(row: dict[str, str | None], key: str) -> int | None:
-    raw = _csv_str(row, key)
-    if raw is None:
-        return None
-    try:
-        return int(float(raw))
-    except ValueError:
-        return None
-
-
 def _csv_float(row: dict[str, str | None], key: str) -> float | None:
     raw = _csv_str(row, key)
     if raw is None:
@@ -91,6 +81,11 @@ def _csv_float(row: dict[str, str | None], key: str) -> float | None:
         return float(raw)
     except ValueError:
         return None
+
+
+def _csv_int(row: dict[str, str | None], key: str) -> int | None:
+    val = _csv_float(row, key)
+    return int(val) if val is not None else None
 
 
 def build_pdmx_sqlite(
@@ -210,10 +205,7 @@ def sync_pdmx(
     force: bool = False,
 ) -> PdmxStatus:
     """Download/register PDMX metadata & optional score archives and build `pdmx.sqlite`."""
-    target_dir = Path(pdmx_dir) if pdmx_dir is not None else (Path(cache_dir) / "pdmx")
-    target_dir.mkdir(parents=True, exist_ok=True)
-    if pdmx_dir is not None:
-        save_catalog_dir(cache_dir, "pdmx", "pdmx_dir", target_dir)
+    target_dir = prepare_catalog_dir(cache_dir, "pdmx", "pdmx_dir", pdmx_dir)
 
     csv_path = target_dir / "PDMX.csv"
     if download_csv and (force or not csv_path.exists()):
@@ -316,16 +308,14 @@ def search_pdmx_catalog(
         logger.debug("PDMX SQLite query failed: %s", exc)
         return []
 
-    if instrument == Instrument.GUITAR:
-        inst_keywords: tuple[str, ...] = ("guitar", "gtr")
-    elif instrument == Instrument.BASS:
-        inst_keywords = ("bass", "electric bass", "contrabass")
-    elif instrument == Instrument.VIOLA:
-        inst_keywords = ("viola", "alto")
-    elif instrument is not None:
-        inst_keywords = (instrument.value,)
-    else:
-        inst_keywords = ()
+    _inst_kw_map: dict[Instrument, tuple[str, ...]] = {
+        Instrument.GUITAR: ("guitar", "gtr"),
+        Instrument.BASS: ("bass", "electric bass", "contrabass"),
+        Instrument.VIOLA: ("viola", "alto"),
+    }
+    inst_keywords: tuple[str, ...] = (
+        _inst_kw_map.get(instrument, (instrument.value,)) if instrument is not None else ()
+    )
 
     records: list[dict[str, Any]] = []
     for mxl_rel, mid_rel, title, composer, genres, n_tracks, rating, is_best_unique, tracks, tags in rows:

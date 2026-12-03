@@ -2,32 +2,54 @@
 
 from __future__ import annotations
 
+import http.client
 import ipaddress
 import json
 import os
 import re
 import shutil
+import socket
 import stat
 import tarfile
 import tempfile
 import unicodedata
 import urllib.error
 import urllib.request
+import xml.etree.ElementTree as ET
 import zipfile
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
+from xml.parsers import expat
 
-USER_AGENT = "transcribe-music/0.2 (+https://github.com/transcribe-music)"
+try:
+    _PKG_VERSION = version("transcribe-music")
+except PackageNotFoundError:
+    _PKG_VERSION = "0.3.0"
+
+USER_AGENT = f"transcribe-music/{_PKG_VERSION} (+https://github.com/transcribe-music)"
 MAX_MEMBER_BYTES = 50 * 1024 * 1024
+_MAX_ZIP_MEMBERS = 1000
 _MAX_REDIRECTS = 5
+_NUMERIC_HOST_RE = re.compile(
+    r"(?:0x[0-9a-f]+|0[0-7]+|\d+)(?:\.(?:0x[0-9a-f]+|0[0-7]+|\d+)){0,3}"
+)
+_XML_EXTS = frozenset({".xml", ".musicxml", ".mei", ".mscx"})
+_STRIP_REDIRECT_HEADERS = frozenset({"authorization", "proxy-authorization", "cookie"})
 
 
 def _host_port(url: str) -> tuple[str, int]:
     parsed = urlparse(url)
     return (parsed.hostname or "").lower(), parsed.port or 443
+
+
+def _require_public_ip(addr: str) -> None:
+    ip = ipaddress.ip_address(addr)
+    if not ip.is_global or ip.is_multicast:
+        raise ValueError(f"Non-public IP download host is not permitted: {addr!r}")
 
 
 def validate_https_url(url: str) -> str:
@@ -50,16 +72,51 @@ def validate_https_url(url: str) -> str:
     if host == "localhost" or host.endswith((".localhost", ".local", ".internal")):
         raise ValueError(f"Local download host is not permitted: {host!r}")
     try:
-        if not ipaddress.ip_address(host).is_global:
-            raise ValueError(f"Non-public IP download host is not permitted: {host!r}")
-    except ValueError as exc:
-        if "not permitted" in str(exc):
-            raise
+        ipaddress.ip_address(host)
+    except ValueError:
+        if _NUMERIC_HOST_RE.fullmatch(host):
+            raise ValueError(f"Non-standard numeric download host is not permitted: {host!r}") from None
+    else:
+        _require_public_ip(host)
     return url
 
 
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    """Validate resolved peer IPs before connecting to prevent DNS SSRF and rebinding."""
+
+    def connect(self) -> None:
+        if self._tunnel_host:
+            super().connect()
+            return
+        infos = socket.getaddrinfo(self.host, self.port, type=socket.SOCK_STREAM)
+        if not infos:
+            raise OSError(f"Could not resolve host: {self.host!r}")
+        for _, _, _, _, sockaddr in infos:
+            _require_public_ip(str(sockaddr[0]).split("%", 1)[0])
+        last_err: OSError | None = None
+        for family, socktype, proto, _, sockaddr in infos:
+            sock = socket.socket(family, socktype, proto)
+            try:
+                if self.timeout is not socket._GLOBAL_DEFAULT_TIMEOUT:
+                    sock.settimeout(self.timeout)
+                if self.source_address:
+                    sock.bind(self.source_address)
+                sock.connect(sockaddr)
+                self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+                return
+            except OSError as exc:
+                sock.close()
+                last_err = exc
+        raise last_err or OSError(f"Failed connecting to {self.host!r}")
+
+
+class _SafeHTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req: urllib.request.Request) -> Any:
+        return self.do_open(_PinnedHTTPSConnection, req, context=self._context)
+
+
 class _SafeHttpsRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Validate HTTPS on every redirect hop and strip auth headers across origins."""
+    """Validate HTTPS on every redirect hop and strip sensitive headers across origins."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -83,7 +140,7 @@ class _SafeHttpsRedirectHandler(urllib.request.HTTPRedirectHandler):
             return None
         if _host_port(req.full_url) != _host_port(new_req.full_url):
             for hdr_map in (new_req.headers, new_req.unredirected_hdrs):
-                for key in [k for k in hdr_map if k.lower() == "authorization"]:
+                for key in [k for k in hdr_map if k.lower() in _STRIP_REDIRECT_HEADERS]:
                     del hdr_map[key]
         return new_req
 
@@ -94,13 +151,13 @@ def open_https_response(
     headers: dict[str, str] | None = None,
     timeout: float = 30.0,
 ) -> Any:
-    """Open a validated HTTPS URL enforcing HTTPS on every redirect hop."""
+    """Open a validated HTTPS URL enforcing public-IP HTTPS on every hop."""
     clean_url = validate_https_url(url)
     req_headers = {"User-Agent": USER_AGENT}
     if headers:
         req_headers.update(headers)
     req = urllib.request.Request(clean_url, headers=req_headers)
-    opener = urllib.request.build_opener(_SafeHttpsRedirectHandler())
+    opener = urllib.request.build_opener(_SafeHTTPSHandler(), _SafeHttpsRedirectHandler())
     resp = opener.open(req, timeout=timeout)
     final_url = resp.geturl() if hasattr(resp, "geturl") else getattr(resp, "url", None)
     if isinstance(final_url, str) and final_url:
@@ -108,12 +165,18 @@ def open_https_response(
     return resp
 
 
-def _check_content_length(headers: Any, max_bytes: int | None) -> None:
-    if max_bytes is None or headers is None:
-        return
-    raw = headers.get("Content-Length") or headers.get("content-length")
-    if raw and str(raw).strip().isdigit() and int(str(raw).strip()) > max_bytes:
-        raise ValueError(f"Download exceeds {max_bytes // (1024 * 1024)} MiB safety limit.")
+def _read_bounded(resp: Any, max_bytes: int | None, chunk_size: int) -> Iterator[bytes]:
+    headers = getattr(resp, "headers", None)
+    if max_bytes is not None and headers is not None:
+        raw = headers.get("Content-Length") or headers.get("content-length")
+        if raw and str(raw).strip().isdigit() and int(str(raw).strip()) > max_bytes:
+            raise ValueError(f"Download exceeds {max_bytes // (1024 * 1024)} MiB safety limit.")
+    total = 0
+    while chunk := resp.read(chunk_size):
+        total += len(chunk)
+        if max_bytes is not None and total > max_bytes:
+            raise ValueError(f"Download exceeds {max_bytes // (1024 * 1024)} MiB safety limit.")
+        yield chunk
 
 
 def http_get_bytes(
@@ -125,15 +188,7 @@ def http_get_bytes(
 ) -> bytes:
     """Fetch bounded bytes from a validated HTTPS endpoint."""
     with open_https_response(url, headers=headers, timeout=timeout) as resp:
-        _check_content_length(getattr(resp, "headers", None), max_bytes)
-        chunks: list[bytes] = []
-        total = 0
-        while chunk := resp.read(65_536):
-            total += len(chunk)
-            if total > max_bytes:
-                raise ValueError(f"Download exceeds {max_bytes // (1024 * 1024)} MiB safety limit.")
-            chunks.append(chunk)
-        return b"".join(chunks)
+        return b"".join(_read_bounded(resp, max_bytes, 65_536))
 
 
 def http_get_json(
@@ -183,14 +238,13 @@ def atomic_write_text(dest: Path, content: str) -> None:
 
 
 def copy_file_safe(src: Path, dst: Path) -> Path:
-    """Copy a regular file to `dst`, skipping same-file overwrites."""
-    src = Path(src)
-    dst = Path(dst)
+    """Atomically copy a regular file to `dst`, skipping same-file overwrites."""
+    src, dst = Path(src), Path(dst)
     if not src.is_file():
         raise FileNotFoundError(f"Source file not found: {src}")
     if src.resolve() != dst.resolve():
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(src, dst)
+        with atomic_write_path(dst) as tmp_path:
+            shutil.copyfile(src, tmp_path)
     return dst
 
 
@@ -205,20 +259,14 @@ def download_https_stream(
 ) -> Path:
     """Stream an HTTPS download atomically into `dest`, enforcing HTTPS redirects."""
     dest = Path(dest)
-    with open_https_response(url, headers=headers, timeout=timeout) as resp:
-        _check_content_length(getattr(resp, "headers", None), max_bytes)
-        with atomic_write_path(dest) as tmp_path:
-            total = 0
-            with tmp_path.open("wb") as fh:
-                while chunk := resp.read(262_144):
-                    total += len(chunk)
-                    if max_bytes is not None and total > max_bytes:
-                        raise ValueError(
-                            f"Download exceeds {max_bytes // (1024 * 1024)} MiB safety limit."
-                        )
-                    fh.write(chunk)
-            if require_non_empty and total == 0:
-                raise RuntimeError(f"Downloaded file was empty: {url}")
+    with open_https_response(url, headers=headers, timeout=timeout) as resp, atomic_write_path(dest) as tmp_path:
+        total = 0
+        with tmp_path.open("wb") as fh:
+            for chunk in _read_bounded(resp, max_bytes, 262_144):
+                total += len(chunk)
+                fh.write(chunk)
+        if require_non_empty and total == 0:
+            raise RuntimeError(f"Downloaded file was empty: {url}")
     return dest
 
 
@@ -251,6 +299,51 @@ def resolve_catalog_dir(cache_dir: Path, kind: str, config_key: str) -> Path:
 def save_catalog_dir(cache_dir: Path, kind: str, config_key: str, target_dir: Path) -> None:
     cfg_path = Path(cache_dir) / kind / "config.json"
     atomic_write_text(cfg_path, json.dumps({config_key: str(target_dir.resolve())}))
+
+
+def prepare_catalog_dir(
+    cache_dir: Path,
+    kind: str,
+    config_key: str,
+    custom_dir: Path | None,
+) -> Path:
+    """Create and optionally register a local catalog directory."""
+    target_dir = Path(custom_dir) if custom_dir is not None else (Path(cache_dir) / kind)
+    target_dir.mkdir(parents=True, exist_ok=True)
+    if custom_dir is not None:
+        save_catalog_dir(cache_dir, kind, config_key, target_dir)
+    return target_dir
+
+
+def parse_safe_xml(
+    xml_bytes: bytes,
+    source_name: str,
+    *,
+    allow_doctype: bool = False,
+    build_tree: bool = True,
+) -> ET.Element | None:
+    """Validate (and optionally parse) XML with Expat, rejecting entity declarations."""
+    builder = ET.TreeBuilder() if build_tree else None
+    parser = expat.ParserCreate()
+
+    def _reject(*_args: object) -> None:
+        kind = "entity" if allow_doctype else "DTD/entity"
+        raise ValueError(f"Unsafe XML {kind} declaration in {source_name}")
+
+    if not allow_doctype:
+        parser.StartDoctypeDeclHandler = _reject
+    parser.EntityDeclHandler = _reject
+    parser.UnparsedEntityDeclHandler = _reject
+    parser.ExternalEntityRefHandler = _reject
+    if builder is not None:
+        parser.StartElementHandler = builder.start
+        parser.EndElementHandler = builder.end
+        parser.CharacterDataHandler = builder.data
+    try:
+        parser.Parse(xml_bytes, True)
+        return builder.close() if builder is not None else None
+    except (expat.ExpatError, ET.ParseError):
+        return None
 
 
 def sanitize_relative_member(member_rel: str) -> str:
@@ -311,18 +404,38 @@ def is_zip_symlink(info: zipfile.ZipInfo) -> bool:
     return stat.S_ISLNK(info.external_attr >> 16)
 
 
-def check_zip_safety(zip_path: Path, *, max_bytes: int | None = None) -> None:
-    """Reject ZIP files containing symlink entries or uncompressed totals exceeding `max_bytes`."""
+def check_zip_safety(
+    zip_path: Path,
+    *,
+    max_bytes: int | None = None,
+    check_xml: bool = False,
+) -> None:
+    """Reject ZIP files with symlinks, traversal paths, excess entries, bombs, or XML entities."""
     if not zipfile.is_zipfile(zip_path):
         return
     limit = MAX_MEMBER_BYTES if max_bytes is None else max_bytes
     total = 0
     with zipfile.ZipFile(zip_path, "r") as zf:
-        for info in zf.infolist():
+        infos = zf.infolist()
+        if len(infos) > _MAX_ZIP_MEMBERS:
+            raise ValueError(f"{zip_path.name} exceeds {_MAX_ZIP_MEMBERS} ZIP entry safety limit.")
+        for info in infos:
             if is_zip_symlink(info):
                 raise ValueError(f"Archive entry '{info.filename}' is a symlink, not a regular file.")
-            if info.file_size > limit or (total := total + info.file_size) > limit:
+            clean = info.filename.replace("\\", "/").rstrip("/")
+            if clean:
+                sanitize_relative_member(clean)
+            if info.is_dir():
+                continue
+            if info.file_size > limit or total + info.file_size > limit:
                 raise ValueError(f"{zip_path.name} exceeds {limit} byte uncompressed limit.")
+            with zf.open(info, "r") as fh:
+                data = fh.read(limit - total + 1)
+            total += len(data)
+            if total > limit:
+                raise ValueError(f"{zip_path.name} exceeds {limit} byte uncompressed limit.")
+            if check_xml and Path(clean).suffix.lower() in _XML_EXTS:
+                parse_safe_xml(data, f"{zip_path.name}:{clean}", allow_doctype=True, build_tree=False)
 
 
 def read_bounded_zip_member(

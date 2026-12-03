@@ -21,12 +21,12 @@ from transcribe_music.ingest._io import (
     http_get_json,
     is_zip_symlink,
     normalize_ascii,
+    prepare_catalog_dir,
     read_bounded_tar_member,
     read_bounded_zip_member,
     resolve_catalog_dir,
     safe_resolve_member_path,
     sanitize_relative_member,
-    save_catalog_dir,
     tokenize_ascii_query,
 )
 from transcribe_music.storage import atomic_sqlite, count_sqlite_rows, open_sqlite
@@ -269,10 +269,7 @@ def sync_gp_catalog(
     force: bool = False,
 ) -> GpCatalogStatus:
     """Index a local Guitar Pro / DadaGP folder/archive (or download a Zenodo record) into SQLite."""
-    target_dir = Path(gp_dir) if gp_dir is not None else (Path(cache_dir) / "dadagp")
-    target_dir.mkdir(parents=True, exist_ok=True)
-    if gp_dir is not None:
-        save_catalog_dir(cache_dir, "dadagp", "gp_dir", target_dir)
+    target_dir = prepare_catalog_dir(cache_dir, "dadagp", "gp_dir", gp_dir)
 
     if zenodo_record:
         resolved_token = (zenodo_token or os.environ.get("ZENODO_TOKEN") or "").strip() or None

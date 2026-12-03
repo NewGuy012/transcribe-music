@@ -26,6 +26,7 @@ from transcribe_music.ingest._io import (
     http_get_json,
     http_get_text,
     normalize_ascii,
+    sanitize_relative_member,
 )
 from transcribe_music.ingest.digital import (
     DIGITAL_EXTENSIONS,
@@ -37,9 +38,6 @@ from transcribe_music.ingest.pdmx import extract_pdmx_member, search_pdmx_catalo
 from transcribe_music.models import FRETTED_INSTRUMENTS, Instrument, ScoreSearchResult
 
 logger = logging.getLogger(__name__)
-
-SUPPORTED_SEARCH_EXTENSIONS: frozenset[str] = DIGITAL_EXTENSIONS
-MUSICXML_SEARCH_EXTENSIONS: frozenset[str] = MUSICXML_EXTENSIONS
 
 _FORMAT_PRIORITY: dict[str, float] = {
     ".musicxml": 1.00,
@@ -76,7 +74,6 @@ _SOURCE_BIAS: dict[str, float] = {
 
 _DEFAULT_INDEX_TTL_SEC = 86_400
 _REQUEST_TIMEOUT_SEC = 7.0
-_MAX_DOWNLOAD_BYTES = MAX_MEMBER_BYTES
 
 _OPENSCORE_LIEDER_INDEX_URL = (
     "https://raw.githubusercontent.com/OpenScore/Lieder/main/data/corpus_conversion.json"
@@ -149,7 +146,7 @@ def _format_composer_name(raw: str) -> str:
 def _safe_filename(name: str, fallback_ext: str = ".musicxml") -> str:
     base = Path(name).name.strip() or f"score{fallback_ext}"
     cleaned = _SAFE_NAME_RE.sub("_", base).strip("._") or f"score{fallback_ext}"
-    if Path(cleaned).suffix.lower() not in SUPPORTED_SEARCH_EXTENSIONS:
+    if Path(cleaned).suffix.lower() not in DIGITAL_EXTENSIONS:
         cleaned = f"{cleaned}{fallback_ext}"
     return cleaned
 
@@ -216,7 +213,10 @@ def _fetch_github_records(
 ) -> list[dict[str, Any]]:
     records: list[dict[str, Any]] = []
     for node in _fetch_github_tree(tree_url):
-        rel_path = str(node.get("path", ""))
+        try:
+            rel_path = sanitize_relative_member(str(node.get("path", "")))
+        except ValueError:
+            continue
         if rec := mapper(rel_path):
             records.append(rec)
     return records
@@ -275,9 +275,12 @@ def _fetch_openscore_lieder_index() -> list[dict[str, Any]]:
         out_rel = str(entry.get("out", "")).strip()
         if not out_rel:
             continue
-        clean_rel = out_rel.removeprefix("../").lstrip("/")
+        try:
+            clean_rel = sanitize_relative_member(out_rel.removeprefix("../").lstrip("/"))
+        except ValueError:
+            continue
         ext = Path(clean_rel).suffix.lower()
-        if ext not in SUPPORTED_SEARCH_EXTENSIONS:
+        if ext not in DIGITAL_EXTENSIONS:
             continue
         parts = Path(clean_rel).parts
         composer = _format_composer_name(parts[1]) if len(parts) >= 2 else None
@@ -323,7 +326,7 @@ def _fetch_openscore_sq_index() -> list[dict[str, Any]]:
 def _fetch_gp_classical_guitar_index() -> list[dict[str, Any]]:
     def _map(rel_path: str) -> dict[str, Any] | None:
         ext = Path(rel_path).suffix.lower()
-        if ext not in SUPPORTED_SEARCH_EXTENSIONS:
+        if ext not in DIGITAL_EXTENSIONS:
             return None
         parts = Path(rel_path).parts
         if any(p.lower() == "dada" for p in parts[:-1]):
@@ -367,7 +370,7 @@ def _search_music21_corpus(query: str) -> list[dict[str, Any]]:
             if rel_path in seen_paths:
                 continue
             ext = Path(rel_path).suffix.lower()
-            if ext not in SUPPORTED_SEARCH_EXTENSIONS:
+            if ext not in DIGITAL_EXTENSIONS:
                 continue
             seen_paths.add(rel_path)
 
@@ -454,7 +457,7 @@ def _score_candidate(
     if matched < min_required:
         return 0.0
 
-    is_preferred_fmt = ext in MUSICXML_SEARCH_EXTENSIONS or (
+    is_preferred_fmt = ext in MUSICXML_EXTENSIONS or (
         guitar_intent and ext in GUITAR_TAB_EXTENSIONS
     )
     fmt_prio = _effective_format_priority(ext, guitar_intent, default=0.2)
@@ -493,17 +496,16 @@ def _normalize_allowed_formats(
     *,
     musicxml_only: bool,
 ) -> frozenset[str]:
-    supported = SUPPORTED_SEARCH_EXTENSIONS
     if formats is not None:
         cleaned = {f".{f.strip().lstrip('.').lower()}" for f in formats if f.strip()}
-        valid = frozenset(cleaned & supported)
+        valid = frozenset(cleaned & DIGITAL_EXTENSIONS)
         if not valid:
-            supported_str = ", ".join(sorted(supported))
+            supported_str = ", ".join(sorted(DIGITAL_EXTENSIONS))
             raise ValueError(
                 f"No supported score formats in {list(formats)!r}. Supported: {supported_str}"
             )
-        return frozenset(valid & MUSICXML_SEARCH_EXTENSIONS) if musicxml_only else valid
-    return MUSICXML_SEARCH_EXTENSIONS if musicxml_only else supported
+        return frozenset(valid & MUSICXML_EXTENSIONS) if musicxml_only else valid
+    return MUSICXML_EXTENSIONS if musicxml_only else DIGITAL_EXTENSIONS
 
 
 def search_digital_scores(
@@ -567,20 +569,21 @@ def search_digital_scores(
             )
         )
 
+    def _run_task(fn: Callable[[], list[dict[str, Any]]]) -> list[dict[str, Any]]:
+        try:
+            return fn()
+        except Exception as exc:  # noqa: BLE001 — isolate failing search backend
+            logger.debug("Search backend failed safely: %s", exc)
+            return []
+
     raw_records: list[dict[str, Any]] = []
     if include_remote and len(tasks) > 1:
         with ThreadPoolExecutor(max_workers=len(tasks)) as pool:
-            for fut in as_completed(pool.submit(fn) for fn in tasks):
-                try:
-                    raw_records.extend(fut.result())
-                except Exception as exc:  # noqa: BLE001 — isolate failing search backend
-                    logger.debug("Search backend failed safely: %s", exc)
+            for fut in as_completed(pool.submit(_run_task, fn) for fn in tasks):
+                raw_records.extend(fut.result())
     else:
         for fn in tasks:
-            try:
-                raw_records.extend(fn())
-            except Exception as exc:  # noqa: BLE001 — isolate failing search backend
-                logger.debug("Search backend failed safely: %s", exc)
+            raw_records.extend(_run_task(fn))
 
     scored_candidates: list[ScoreSearchResult] = []
     for rec in raw_records:
@@ -667,6 +670,6 @@ def download_score_result(
         result.download_url,
         dest,
         timeout=30.0,
-        max_bytes=_MAX_DOWNLOAD_BYTES,
+        max_bytes=MAX_MEMBER_BYTES,
         require_non_empty=True,
     )

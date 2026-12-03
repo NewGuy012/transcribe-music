@@ -135,12 +135,12 @@ def test_digital_formats_bridges_and_errors(
 
     gpx_path = tmp_path / "modern.gpx"
     gpx_path.write_bytes(b"stub")
-    monkeypatch.setattr("transcribe_music.ingest.digital._find_musescore_executable", lambda: None)
+    monkeypatch.setattr("transcribe_music.ingest.digital.find_musescore_executable", lambda: None)
     with pytest.raises(RuntimeError, match="Guitar Pro 6/7/8"):
         load_digital_score(gpx_path)
 
     monkeypatch.setattr(
-        "transcribe_music.ingest.digital._find_musescore_executable", lambda: "/usr/bin/mscore"
+        "transcribe_music.ingest.digital.find_musescore_executable", lambda: "/usr/bin/mscore"
     )
     monkeypatch.setattr(
         "subprocess.run",
@@ -315,7 +315,7 @@ def test_gp5_gpif_and_ascii_tab_parsers(
     for tag in ("<pull-off", "<glissando", "<bend-alter>2</bend-alter>", "<harmonic", "P.M.", "<repeat"):
         assert tag in xml_txt
 
-    monkeypatch.setattr("transcribe_music.ingest.digital._find_musescore_executable", lambda: None)
+    monkeypatch.setattr("transcribe_music.ingest.digital.find_musescore_executable", lambda: None)
     gp_path = write_gpif_file(tmp_path / "modern.gp")
     loaded_gp = load_digital_score(gp_path)
     assert loaded_gp.backend == "gpif" and len(loaded_gp.score.parts) == 1

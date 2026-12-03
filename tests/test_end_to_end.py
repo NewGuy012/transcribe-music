@@ -144,7 +144,7 @@ def test_end_to_end_guitar_staff_modes_and_cli(
     assert all(n.find("notations/technical/fingering") is None for n in staff2_notes)
     assert all(n.findtext("voice") == "5" for n in staff2_notes)
 
-    monkeypatch.setattr("transcribe_music.ingest.digital._find_musescore_executable", lambda: None)
+    monkeypatch.setattr("transcribe_music.ingest.digital.find_musescore_executable", lambda: None)
     gp_path = write_gpif_file(tmp_path / "lead.gp")
     tab_path = write_ascii_tab_file(tmp_path / "riff.tab")
 

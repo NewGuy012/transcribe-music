@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 import shutil
 import subprocess
 import tempfile
@@ -12,7 +11,7 @@ from pathlib import Path
 
 import music21
 
-from transcribe_music.ingest._io import MAX_MEMBER_BYTES, check_zip_safety
+from transcribe_music.ingest._io import MAX_MEMBER_BYTES, check_zip_safety, parse_safe_xml
 from transcribe_music.ingest.ascii_tab import parse_ascii_tab_file
 from transcribe_music.ingest.guitarpro import parse_gp35_file, parse_gpif_file
 from transcribe_music.models import PartInfo, ScoreInspection
@@ -83,12 +82,8 @@ def _to_loaded_score(
     )
 
 
-def _find_musescore_executable() -> str | None:
-    return find_musescore_executable()
-
-
 def _load_musescore_file(path: Path) -> LoadedDigitalScore:
-    mscore_bin = _find_musescore_executable()
+    mscore_bin = find_musescore_executable()
     if mscore_bin is None:
         suffix = path.suffix.lower()
         if suffix in MUSESCORE_GP_EXTENSIONS:
@@ -126,7 +121,7 @@ def _load_capella_file(path: Path) -> LoadedDigitalScore:
             parsed = CapellaImporter().scoreFromFile(str(path))
             return _to_loaded_score(parsed, path, "capella_xml", format_name="capx")
         except Exception as exc:
-            if _find_musescore_executable() is not None:
+            if find_musescore_executable() is not None:
                 loaded = _load_musescore_file(path)
                 loaded.warnings.append(f"Native .capx parser failed ({exc}); converted via MuseScore CLI.")
                 return loaded
@@ -156,8 +151,7 @@ def _load_lilypond_file(path: Path) -> LoadedDigitalScore:
     if proc.returncode != 0 or ("<score-partwise" not in xml_text and "<score-timewise" not in xml_text):
         detail = proc.stderr.strip() or proc.stdout.strip() or "invalid MusicXML output"
         raise RuntimeError(f"python-ly failed converting {path.name}: {detail}")
-    if re.search(r"<!ENTITY\b", xml_text, re.IGNORECASE):
-        raise ValueError(f"Unsafe XML entity declaration in converted {path.name}")
+    parse_safe_xml(xml_text.encode("utf-8"), f"converted {path.name}", allow_doctype=True, build_tree=False)
     parsed = music21.converter.parseData(xml_text, format="musicxml")
     return _to_loaded_score(parsed, path, "python_ly", format_name="ly")
 
@@ -185,8 +179,10 @@ def load_digital_score(
         supported = ", ".join(sorted(DIGITAL_EXTENSIONS))
         raise ValueError(f"Unsupported digital score format {suffix!r}. Supported: {supported}")
 
-    if suffix in {".mxl", ".capx", ".mscz"} and zipfile.is_zipfile(src):
-        check_zip_safety(src)
+    if suffix in {".mxl", ".capx", ".mscz", ".gp"} and zipfile.is_zipfile(src):
+        check_zip_safety(src, check_xml=True)
+    elif suffix in {".xml", ".musicxml", ".mei", ".mscx"}:
+        parse_safe_xml(src.read_bytes(), src.name, allow_doctype=True, build_tree=False)
 
     if suffix in _LOCAL_ASCII_TAB_EXTENSIONS:
         score, warnings = parse_ascii_tab_file(src)

@@ -8,11 +8,10 @@ import zipfile
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
-from xml.parsers import expat
 
 import music21
 
-from transcribe_music.ingest._io import MAX_MEMBER_BYTES, read_bounded_zip_member
+from transcribe_music.ingest._io import MAX_MEMBER_BYTES, parse_safe_xml, read_bounded_zip_member
 from transcribe_music.models import INSTRUMENT_SPECS, Instrument
 from transcribe_music.score_utils import (
     GuitarTrackMeta,
@@ -574,34 +573,12 @@ def _gpif_initial_tempo(root: ET.Element) -> float | None:
     return None
 
 
-def _parse_safe_gpif_xml(xml_bytes: bytes, source_name: str) -> ET.Element | None:
-    """Parse GPIF XML in one Expat pass, rejecting DTDs and entities in any encoding."""
-    builder = ET.TreeBuilder()
-    parser = expat.ParserCreate()
-
-    def _reject(*_args: object) -> None:
-        raise ValueError(f"Unsafe XML DTD/entity declaration in {source_name}")
-
-    parser.StartDoctypeDeclHandler = _reject
-    parser.EntityDeclHandler = _reject
-    parser.UnparsedEntityDeclHandler = _reject
-    parser.ExternalEntityRefHandler = _reject
-    parser.StartElementHandler = builder.start
-    parser.EndElementHandler = builder.end
-    parser.CharacterDataHandler = builder.data
-    try:
-        parser.Parse(xml_bytes, True)
-        return builder.close()
-    except (expat.ExpatError, ET.ParseError):
-        return None
-
-
 def parse_gpif_file(gp_path: Path) -> tuple[music21.stream.Score, list[str]] | None:
     """Parse a `.gp` (GP7/8 ZIP) or `.gpx` (GP6 BCFZ/BCFS) file via stdlib GPIF XML."""
     xml_bytes = _read_gpif_xml_bytes(gp_path)
     if xml_bytes is None:
         return None
-    root = _parse_safe_gpif_xml(xml_bytes, gp_path.name)
+    root = parse_safe_xml(xml_bytes, gp_path.name, allow_doctype=False)
     if root is None:
         return None
 
@@ -697,7 +674,8 @@ def parse_gpif_file(gp_path: Path) -> tuple[music21.stream.Score, list[str]] | N
                             cand = len(open_strings) - gpif_s
                             if 1 <= cand <= len(open_strings):
                                 s_num = cand
-                        fret_num = try_int(props["fret"].findtext("Fret")) if "fret" in props else None
+                        raw_fret = try_int(props["fret"].findtext("Fret")) if "fret" in props else None
+                        fret_num = raw_fret if (raw_fret is not None and 0 <= raw_fret <= 24) else None
 
                         midi_val: int | None = None
                         if (

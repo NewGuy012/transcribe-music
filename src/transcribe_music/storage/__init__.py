@@ -62,7 +62,7 @@ def count_sqlite_rows(db_path: Path, table: str) -> int:
         return 0
     try:
         with open_sqlite(db_path, read_only=True) as con:
-            row = con.execute(f"SELECT COUNT(*) FROM {table}").fetchone()
+            row = con.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()
             return int(row[0]) if row else 0
     except sqlite3.Error:
         return 0
