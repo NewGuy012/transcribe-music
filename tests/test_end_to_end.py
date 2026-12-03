@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import xml.etree.ElementTree as ET
+import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -12,6 +14,8 @@ from conftest import (
     make_concerto_score,
     make_notes,
     make_part_score,
+    stub_homr,
+    stub_musescore_render,
     write_ascii_tab_file,
     write_gp5_file,
     write_gpif_file,
@@ -65,9 +69,7 @@ def test_end_to_end_mxl_concerto_cache_and_pdf_fallback(
             ).write("musicxml", fp=str(img.with_suffix(".musicxml")))
         return SimpleNamespace(returncode=0, stderr="", stdout="")
 
-    monkeypatch.setattr("transcribe_music.transcribe.omr_pdf._find_audiveris_executable", lambda: None)
-    monkeypatch.setattr("shutil.which", lambda name: "/usr/local/bin/homr" if name == "homr" else None)
-    monkeypatch.setattr("subprocess.run", _fake_homr)
+    stub_homr(monkeypatch, _fake_homr)
 
     pdf_out = tmp_path / "guitar_pdf.musicxml"
     res_pdf = convert_music(
@@ -152,25 +154,7 @@ def test_end_to_end_guitar_staff_modes_and_cli(
     assert "D2-A2-D3-G3-B3-E4" in capsys.readouterr().out
 
     nocache_out = tmp_path / "nocache.musicxml"
-    assert (
-        main(
-            [
-                "convert",
-                str(tab_path),
-                "-i",
-                "guitar",
-                "--guitar-staff",
-                "both",
-                "--recompute-tab",
-                "--no-cache",
-                "--cache-dir",
-                str(cache_dir),
-                "-o",
-                str(nocache_out),
-            ]
-        )
-        == 0
-    )
+    assert main(["convert", str(tab_path), "-i", "guitar", "--guitar-staff", "both", "--recompute-tab", "--no-cache", "--cache-dir", str(cache_dir), "-o", str(nocache_out)]) == 0
     assert ET.parse(nocache_out).findtext(".//attributes/staves") == "2"
 
     assert main(["cache", "list", "--cache-dir", str(cache_dir)]) == 0
@@ -192,14 +176,7 @@ def test_end_to_end_viola_bass_mxl_transpose_and_pipeline_features(
         measured=True,
     ).write("midi", fp=str(bass_mid))
 
-    monkeypatch.setattr("transcribe_music.score_utils.find_musescore_executable", lambda: "/usr/bin/mscore")
-    monkeypatch.setattr(
-        "subprocess.run",
-        lambda cmd, **_kw: (
-            Path(cmd[cmd.index("-o") + 1]).write_bytes(b"%PDF"),
-            SimpleNamespace(returncode=0, stderr="", stdout=""),
-        )[1],
-    )
+    stub_musescore_render(monkeypatch)
     bass_mxl = tmp_path / "bass_both.mxl"
     res_bass = convert_music(
         bass_mid,
@@ -215,7 +192,6 @@ def test_end_to_end_viola_bass_mxl_transpose_and_pipeline_features(
     )
     assert res_bass.musicxml_path == bass_mxl and bass_mxl.is_file()
     assert res_bass.rendered_path == tmp_path / "bass_both.pdf" and res_bass.rendered_path.is_file()
-    import zipfile
 
     with zipfile.ZipFile(bass_mxl) as zf:
         bass_root = ET.fromstring(zf.read("score.musicxml"))
@@ -231,32 +207,46 @@ def test_end_to_end_viola_bass_mxl_transpose_and_pipeline_features(
 
     # Viola + --measures + --key transposition from C major to G major
     src_xml = tmp_path / "viola_src.musicxml"
-    s_src = make_part_score(
+    make_part_score(
         *make_notes(("C3", "D3", "E3", "F3", "G3", "A3", "B3", "C4")),
         key_fifths=0,
         time_sig="4/4",
         clef=music21.clef.AltoClef(),
         measured=True,
-    )
-    s_src.write("musicxml", fp=str(src_xml))
+    ).write("musicxml", fp=str(src_xml))
     vla_out = tmp_path / "viola_m2_g.musicxml"
     res_vla = convert_music(
         src_xml,
         Instrument.VIOLA,
         output_path=vla_out,
         config=TranscriptionConfig(
-            instrument=Instrument.VIOLA,
-            measures=(2, 2),
-            target_key="G",
-            use_cache=False,
+            instrument=Instrument.VIOLA, measures=(2, 2), target_key="G", use_cache=False
         ),
     )
     assert res_vla.measure_count == 1 and res_vla.note_count == 4
     vla_root = ET.parse(vla_out).getroot()
-    assert vla_root.findtext(".//measure[1]/attributes/clef/sign") == "C"
-    assert vla_root.findtext(".//measure[1]/attributes/clef/line") == "3"
+    assert (vla_root.findtext(".//measure[1]/attributes/clef/sign"), vla_root.findtext(".//measure[1]/attributes/clef/line")) == ("C", "3")
     assert vla_root.findtext(".//measure[1]/attributes/key/fifths") == "1"
     assert [n.findtext("pitch/step") for n in vla_root.findall(".//note")] == ["D", "E", "F", "G"]
+
+    # Mid-piece clef handling in Guitar TAB (removed) vs BOTH (scoped to staff 1)
+    midclef_xml = tmp_path / "midclef.musicxml"
+    p_mc = music21.stream.Part()
+    m1, m2 = music21.stream.Measure(number=1), music21.stream.Measure(number=2)
+    m1.insert(0, music21.clef.Treble8vbClef())
+    m1.insert(0, music21.meter.TimeSignature("4/4"))
+    m1.append(music21.note.Note("E3", quarterLength=4.0))
+    m2.insert(0, music21.clef.BassClef())
+    m2.append(music21.note.Note("E3", quarterLength=4.0))
+    p_mc.append([m1, m2])
+    music21.stream.Score([p_mc]).write("musicxml", fp=str(midclef_xml))
+
+    tab_mc = tmp_path / "midclef_tab.musicxml"
+    convert_music(midclef_xml, Instrument.GUITAR, output_path=tab_mc, config=TranscriptionConfig(instrument=Instrument.GUITAR, guitar_staff=GuitarStaffMode.TAB, use_cache=False))
+    assert not ET.parse(tab_mc).findall(".//measure[@number='2']/attributes/clef")
+    both_mc = tmp_path / "midclef_both.musicxml"
+    convert_music(midclef_xml, Instrument.GUITAR, output_path=both_mc, config=TranscriptionConfig(instrument=Instrument.GUITAR, guitar_staff=GuitarStaffMode.BOTH, use_cache=False))
+    assert ET.parse(both_mc).find(".//measure[@number='2']/attributes/clef").attrib.get("number") == "1"
 
     # Guitar --tuning drop-d + --capo auto + --transpose 2 on GP5 recomputes TAB cleanly
     gp5_in = write_gp5_file(tmp_path / "capo_study.gp5", notes=((5, 0), (5, 2), (4, 0), (3, 0)))
@@ -266,75 +256,30 @@ def test_end_to_end_viola_bass_mxl_transpose_and_pipeline_features(
         Instrument.GUITAR,
         output_path=gtr_out,
         config=TranscriptionConfig(
-            instrument=Instrument.GUITAR,
-            tuning="drop-d",
-            capo="auto",
-            transpose_semitones=2,
-            use_cache=False,
+            instrument=Instrument.GUITAR, tuning="drop-d", capo="auto", transpose_semitones=2, use_cache=False
         ),
     )
     assert res_gtr.selected_capo is not None
-    gtr_root = ET.parse(gtr_out).getroot()
-    assert gtr_root.findtext(".//staff-details/staff-tuning[@line='1']/tuning-step") == "D"
+    assert ET.parse(gtr_out).findtext(".//staff-details/staff-tuning[@line='1']/tuning-step") == "D"
 
 
 def test_cli_v030_flags_json_and_staff_mode(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    import json
-
     gp5_in = write_gp5_file(tmp_path / "bass_or_gtr.gp5", notes=((6, 2), (6, 4), (5, 2), (4, 2)))
     assert main(["inspect", str(gp5_in), "--json"]) == 0
     insp_payload = json.loads(capsys.readouterr().out)
     assert insp_payload["format_name"] == "gp5" and len(insp_payload["parts"]) == 1
 
-    monkeypatch.setattr("transcribe_music.score_utils.find_musescore_executable", lambda: "/usr/bin/mscore")
-    monkeypatch.setattr(
-        "subprocess.run",
-        lambda cmd, **_kw: (
-            Path(cmd[cmd.index("-o") + 1]).write_bytes(b"%PDF"),
-            SimpleNamespace(returncode=0, stderr="", stdout=""),
-        )[1],
-    )
-
+    stub_musescore_render(monkeypatch)
     out_mxl = tmp_path / "cli_v03.mxl"
-    assert (
-        main(
-            [
-                "convert",
-                str(gp5_in),
-                "-i",
-                "guitar",
-                "--staff-mode",
-                "both",
-                "--tuning",
-                "drop-d",
-                "--capo",
-                "auto",
-                "--chord-window",
-                "bar",
-                "--measures",
-                "1",
-                "--key",
-                "D",
-                "--fit-range",
-                "--render",
-                "pdf",
-                "--json",
-                "--no-cache",
-                "-o",
-                str(out_mxl),
-            ]
-        )
-        == 0
-    )
+    assert main(["convert", str(gp5_in), "-i", "guitar", "--staff-mode", "both", "--tuning", "drop-d", "--capo", "auto", "--chord-window", "bar", "--measures", "1", "--key", "D", "--fit-range", "--render", "pdf", "--json", "--no-cache", "-o", str(out_mxl)]) == 0
     conv_payload = json.loads(capsys.readouterr().out)
     assert conv_payload["musicxml_path"] == str(out_mxl)
     assert conv_payload["rendered_path"] == str(out_mxl.with_suffix(".pdf"))
     assert conv_payload["selected_capo"] is not None
     assert Path(conv_payload["rendered_path"]).is_file()
 
-    # Invalid CLI measure range / chord-window exits cleanly via argparse
     with pytest.raises(SystemExit):
         main(["convert", str(gp5_in), "-i", "guitar", "--measures", "5-2"])
     with pytest.raises(SystemExit):

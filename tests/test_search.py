@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import io
+import json
+import socket
 import tarfile
 import urllib.error
 import urllib.request
@@ -150,6 +152,7 @@ def test_offline_music21_corpus_and_github_tree_parsers(
             [
                 {"path": "data/Haydn,_Franz/Symphony_No.104/01/Haydn_104_01.mxl"},
                 {"path": "data/Haydn,_Franz/Symphony_No.104/01/Haydn_104_01_melody.mxl"},
+                {"path": "data/../../evil/escape.mxl"},
             ]
             if "Hauptstimme" in url
             else (
@@ -205,23 +208,7 @@ def test_cli_search_and_http_redirect_security_guards(
     assert main(["search", "Moonlight", "--dir", str(dl_dir), "--cache-dir", str(cache_dir)]) == 0
     assert "Download cancelled." in capsys.readouterr().out
 
-    assert (
-        main(
-            [
-                "search",
-                "Moonlight",
-                "--select",
-                "1",
-                "--dir",
-                str(dl_dir),
-                "--instrument",
-                "piano",
-                "--cache-dir",
-                str(cache_dir),
-            ]
-        )
-        == 0
-    )
+    assert main(["search", "Moonlight", "--select", "1", "--dir", str(dl_dir), "--instrument", "piano", "--cache-dir", str(cache_dir)]) == 0
     assert "MusicXML Ready" in capsys.readouterr().out
     assert (dl_dir / "moonlight.mxl").read_bytes() == mxl_bytes
 
@@ -241,11 +228,19 @@ def test_cli_search_and_http_redirect_security_guards(
         "https://localhost/score.mxl",
         "https://127.0.0.1/score.mxl",
         "https://169.254.169.254/latest/meta-data",
+        "https://224.0.0.1/score.mxl",
+        "https://2130706433/score.mxl",
         "https://[::1]/score.mxl",
         "https://example.com/score.mxl\n",
     ):
         with pytest.raises(ValueError, match="permitted|Only HTTPS"):
             io_mod.validate_https_url(bad_url)
+
+    # DNS-to-private-IP SSRF guard in _PinnedHTTPSConnection
+    with monkeypatch.context() as mp:
+        mp.setattr(socket, "getaddrinfo", lambda *_a, **_kw: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 443))])
+        with pytest.raises(ValueError, match="Non-public IP"):
+            io_mod._PinnedHTTPSConnection("evil-rebind.example", 443).connect()
 
     valid = replace(insecure, download_url="https://example.com/score.mxl")
     monkeypatch.setattr(
@@ -255,11 +250,13 @@ def test_cli_search_and_http_redirect_security_guards(
         download_score_result(valid, download_dir=tmp_path)
 
     handler = io_mod._SafeHttpsRedirectHandler()
-    auth_req = urllib.request.Request("https://api.example.com/data", headers={"Authorization": "Bearer secret"})
+    auth_req = urllib.request.Request(
+        "https://api.example.com/data", headers={"Authorization": "Bearer secret", "Cookie": "sid=1"}
+    )
     with pytest.raises(ValueError, match="Only HTTPS"):
         handler.redirect_request(auth_req, None, 302, "Found", {}, "http://evil.example.com/x")
     redir_req = handler.redirect_request(auth_req, None, 302, "Found", {}, "https://cdn.other.com/x")
-    assert redir_req is not None and "Authorization" not in redir_req.headers
+    assert redir_req is not None and "Authorization" not in redir_req.headers and "Cookie" not in redir_req.headers
 
     monkeypatch.setattr(
         urllib.request,
@@ -346,21 +343,7 @@ def test_pdmx_sqlite_sync_search_extract_and_security(tmp_path: Path) -> None:
     assert convert_music(saved_mxl, Instrument.CELLO, output_path=tmp_path / "haydn.musicxml").fingering_count == 4
 
     assert main(["pdmx", "status", "--cache-dir", str(cache_dir)]) == 0
-    assert (
-        main(
-            [
-                "pdmx",
-                "sync",
-                "--pdmx-dir",
-                str(pdmx_dir),
-                "--no-download",
-                "--include-license-conflicts",
-                "--cache-dir",
-                str(cache_dir),
-            ]
-        )
-        == 0
-    )
+    assert main(["pdmx", "sync", "--pdmx-dir", str(pdmx_dir), "--no-download", "--include-license-conflicts", "--cache-dir", str(cache_dir)]) == 0
     assert get_pdmx_status(cache_dir).score_count == 4
 
     for unsafe in ("../../etc/passwd", "/etc/passwd", "mxl/../../etc/passwd"):
@@ -480,31 +463,11 @@ def test_guitar_search_and_dadagp_sqlite_catalog(
         _fake_opener(gp5_bytes, "https://example.com/Villa-Lobos_Etude1.gp5"),
     )
     cli_cache = tmp_path / "cli_gtr_cache"
-    assert (
-        main(
-            [
-                "search",
-                "villa-lobos etude 1",
-                "--select",
-                "1",
-                "-i",
-                "guitar",
-                "--guitar-staff",
-                "both",
-                "--dir",
-                str(tmp_path / "cli_dl"),
-                "--cache-dir",
-                str(cli_cache),
-            ]
-        )
-        == 0
-    )
+    assert main(["search", "villa-lobos etude 1", "--select", "1", "-i", "guitar", "--guitar-staff", "both", "--dir", str(tmp_path / "cli_dl"), "--cache-dir", str(cli_cache)]) == 0
     out_text = capsys.readouterr().out
     out_line = next(line for line in out_text.splitlines() if "Output MusicXML" in line)
     exported_xml = Path(out_line.split("Output MusicXML", 1)[1].strip())
     assert ET.parse(exported_xml).findtext(".//attributes/staves") == "2"
-
-    import json
 
     assert main(["search", "villa-lobos etude 1", "--json", "--cache-dir", str(cli_cache)]) == 0
     hits_json = json.loads(capsys.readouterr().out)

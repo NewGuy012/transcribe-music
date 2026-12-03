@@ -1,4 +1,4 @@
-"""Tests for symbolic chord recognition, preservation flags, and all 4 fingering solvers."""
+"""Tests for symbolic chord recognition, preservation flags, and all instrument fingering solvers."""
 
 from __future__ import annotations
 

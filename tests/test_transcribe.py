@@ -15,6 +15,7 @@ from conftest import (
     make_concerto_score,
     make_notes,
     make_part_score,
+    stub_homr,
     write_ascii_tab_file,
     write_gp5_file,
     write_gpif_file,
@@ -123,6 +124,23 @@ def test_digital_formats_bridges_and_errors(
     bomb_mxl = tmp_path / "bomb.mxl"
     with zipfile.ZipFile(bomb_mxl, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         zf.writestr("score.xml", "<!-- " + ("a" * 4000) + " --><score-partwise/>")
+
+    trav_mxl = tmp_path / "trav.mxl"
+    with zipfile.ZipFile(trav_mxl, "w") as zf:
+        zf.writestr("../../evil.xml", "<score-partwise/>")
+    with pytest.raises(ValueError, match="Unsafe archive member path"):
+        load_digital_score(trav_mxl)
+
+    xxe_payload = '<!DOCTYPE score-partwise [<!ENTITY boom "x">]><score-partwise>&boom;</score-partwise>'
+    xxe_xml = tmp_path / "xxe.musicxml"
+    xxe_xml.write_text(xxe_payload, encoding="utf-8")
+    with pytest.raises(ValueError, match="Unsafe XML entity"):
+        load_digital_score(xxe_xml)
+    xxe_mxl = tmp_path / "xxe.mxl"
+    with zipfile.ZipFile(xxe_mxl, "w") as zf:
+        zf.writestr("score.xml", xxe_payload)
+    with pytest.raises(ValueError, match="Unsafe XML entity"):
+        load_digital_score(xxe_mxl)
 
     with monkeypatch.context() as mp:
         mp.setattr(digital_mod, "MAX_MEMBER_BYTES", 500)
@@ -261,20 +279,35 @@ def test_part_selection_piano_midi_split_and_guitar_adaptation(tmp_path: Path) -
 
 def test_tuning_key_measure_slice_and_range_fit() -> None:
     assert format_tuning_label(parse_tuning_spec("drop-d", Instrument.GUITAR)) == "D2-A2-D3-G3-B3-E4"
+    assert format_tuning_label(parse_tuning_spec("eb", Instrument.GUITAR)).startswith("Eb2-")
     assert format_tuning_label(parse_tuning_spec("5-string", Instrument.BASS)) == "B0-E1-A1-D2-G2"
     assert parse_tuning_spec("D2 A2 D3 G3 A3 D4", Instrument.GUITAR) == (62, 57, 55, 50, 45, 38)
     assert (parse_key_spec("F#m").tonic.name, parse_key_spec("F#m").mode) == ("F#", "minor")
     assert (parse_key_spec("Bb").tonic.name, parse_key_spec("Bb").mode) == ("B-", "major")
 
-    # Slicing measures 2..3 carries forward active KeySignature, TimeSignature, and Clef
+    # Slicing measures carries forward active attributes (including from pickup measure 0)
     s_src = make_concerto_score()
     s_sliced = slice_score_measures(s_src, 2, 2)
-    solo = s_sliced.parts[1]
-    solo_m = list(solo.getElementsByClass(music21.stream.Measure))
+    solo_m = list(s_sliced.parts[1].getElementsByClass(music21.stream.Measure))
     assert [m.number for m in solo_m] == [2]
     assert solo_m[0].getElementsByClass(music21.meter.TimeSignature).first().ratioString == "4/4"
     assert solo_m[0].getElementsByClass(music21.key.KeySignature).first().sharps == 2
     assert isinstance(solo_m[0].getElementsByClass(music21.clef.Clef).first(), music21.clef.TenorClef)
+
+    s_pickup = music21.stream.Score()
+    p_pk = music21.stream.Part()
+    m0 = music21.stream.Measure(number=0)
+    m0.insert(0, music21.meter.TimeSignature("3/4"))
+    m0.insert(0, music21.key.KeySignature(1))
+    m0.append(music21.note.Note("D4", quarterLength=1.0))
+    m1 = music21.stream.Measure(number=1)
+    m1.append(music21.note.Note("G4", quarterLength=3.0))
+    p_pk.append([m0, m1])
+    s_pickup.insert(0, p_pk)
+    pk_sliced = slice_score_measures(s_pickup, 1, 1)
+    pk_bars = list(pk_sliced.parts[0].getElementsByClass(music21.stream.Measure))
+    assert [m.number for m in pk_bars] == [1]
+    assert pk_bars[0].getElementsByClass(music21.key.KeySignature).first().sharps == 1
 
     # Range check warns on out-of-range notes and --fit-range shifts octaves to fit Violin
     low_vln = make_part_score(*make_notes(("G2", "A2", "B2", "D3")), measured=True)
@@ -439,9 +472,7 @@ def test_pdf_omr_audiveris_and_guitar_tab_guard(
         s.write("musicxml", fp=str(img.with_suffix(".musicxml")))
         return SimpleNamespace(returncode=0, stderr="", stdout="")
 
-    monkeypatch.setattr("transcribe_music.transcribe.omr_pdf._find_audiveris_executable", lambda: None)
-    monkeypatch.setattr("shutil.which", lambda name: "/usr/local/bin/homr" if name == "homr" else None)
-    monkeypatch.setattr("subprocess.run", _fake_dual_homr)
+    stub_homr(monkeypatch, _fake_dual_homr)
 
     omr_score, _, omr_warns = run_pdf_omr(pdf_path, tmp_path / "w_dual", Instrument.GUITAR, dpi=150)
     assert len(omr_score.parts) == 1
@@ -525,9 +556,7 @@ def test_pdf_omr_overfull_measure_recovery(
         img.with_suffix(".musicxml").write_text(overfull_xml_text, encoding="utf-8")
         return SimpleNamespace(returncode=0, stderr="", stdout="")
 
-    monkeypatch.setattr("transcribe_music.transcribe.omr_pdf._find_audiveris_executable", lambda: None)
-    monkeypatch.setattr("shutil.which", lambda name: "/usr/local/bin/homr" if name == "homr" else None)
-    monkeypatch.setattr("subprocess.run", _fake_overfull_homr)
+    stub_homr(monkeypatch, _fake_overfull_homr)
 
     pdf_res = convert_music(
         pdf_path,

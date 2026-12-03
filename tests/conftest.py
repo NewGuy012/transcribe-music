@@ -1,11 +1,12 @@
-"""Shared synthetic score builders and helpers for tests."""
+"""Shared synthetic score builders and monkeypatch helpers for tests."""
 
 from __future__ import annotations
 
 import struct
 import zipfile
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
+from types import SimpleNamespace
 
 import music21
 import pytest
@@ -25,14 +26,14 @@ def make_part_score(
     if title is not None:
         score.metadata = music21.metadata.Metadata(title=title)
     part = music21.stream.Part()
-    if instrument is not None:
-        part.insert(0, instrument)
-    if clef is not None:
-        part.insert(0, clef)
-    if time_sig is not None:
-        part.insert(0, music21.meter.TimeSignature(time_sig))
-    if key_fifths is not None:
-        part.insert(0, music21.key.KeySignature(key_fifths))
+    for obj in (
+        instrument,
+        clef,
+        music21.meter.TimeSignature(time_sig) if time_sig is not None else None,
+        music21.key.KeySignature(key_fifths) if key_fifths is not None else None,
+    ):
+        if obj is not None:
+            part.insert(0, obj)
     for el in elements:
         part.append(el)
     if measured:
@@ -61,7 +62,7 @@ def make_simple_cello_score(title: str = "Cello Fixture") -> music21.stream.Scor
 
 
 def make_concerto_score() -> music21.stream.Score:
-    """Create a multi-part score with Orchestra Strings and Solo Cello (Bass->Tenor clef)."""
+    """Create a 3-part score: Orchestra Strings, Solo Cello (Bass->Tenor), and Tutti Cello."""
     score = music21.stream.Score()
     score.metadata = music21.metadata.Metadata(title="Haydn D Major Sample")
 
@@ -74,8 +75,7 @@ def make_concerto_score() -> music21.stream.Score:
     m1_o.insert(0, music21.chord.Chord(["D4", "F#4", "A4"], quarterLength=4.0))
     m2_o = music21.stream.Measure(number=2)
     m2_o.insert(0, music21.chord.Chord(["A3", "C#4", "E4", "G4"], quarterLength=4.0))
-    orch.append(m1_o)
-    orch.append(m2_o)
+    orch.append([m1_o, m2_o])
 
     cello = music21.stream.Part(id="SoloCello")
     cello.partName = "Solo Violoncello"
@@ -87,43 +87,62 @@ def make_concerto_score() -> music21.stream.Score:
     m1_c.insert(0, music21.note.Rest(quarterLength=4.0))
     m2_c = music21.stream.Measure(number=2)
     m2_c.insert(0, music21.clef.TenorClef())
-    for p in ("A3", "C#4", "E4", "A4"):
-        m2_c.append(music21.note.Note(p, quarterLength=1.0))
-    cello.append(m1_c)
-    cello.append(m2_c)
+    for n in make_notes(("A3", "C#4", "E4", "A4")):
+        m2_c.append(n)
+    cello.append([m1_c, m2_c])
 
     tutti = music21.stream.Part(id="TuttiCello")
     tutti.partName = "Violoncello Tutti"
     tutti.insert(0, music21.instrument.Violoncello())
-    for p in ("D2", "D2", "A2", "D2", "D2", "D2", "A2", "D2"):
-        tutti.append(music21.note.Note(p, quarterLength=1.0))
+    for n in make_notes(("D2", "D2", "A2", "D2", "D2", "D2", "A2", "D2")):
+        tutti.append(n)
     tutti.makeMeasures(inPlace=True)
 
-    score.insert(0, orch)
-    score.insert(0, cello)
-    score.insert(0, tutti)
+    for p in (orch, cello, tutti):
+        score.insert(0, p)
     return score
 
 
 def make_progression_score() -> music21.stream.Score:
     """Build C - Am - F - G 2-staff score for chord & piano tests."""
     s = music21.stream.Score()
-    rh = music21.stream.Part(id="RH")
-    lh = music21.stream.Part(id="LH")
+    rh, lh = music21.stream.Part(id="RH"), music21.stream.Part(id="LH")
     for rh_notes, lh_bass in (
-        (["C4", "E4", "G4", "E4"], "C3"),
-        (["A4", "C5", "E5", "C5"], "A2"),
-        (["F4", "A4", "C5", "A4"], "F2"),
-        (["G4", "B4", "D5", "B4"], "G2"),
+        (("C4", "E4", "G4", "E4"), "C3"),
+        (("A4", "C5", "E5", "C5"), "A2"),
+        (("F4", "A4", "C5", "A4"), "F2"),
+        (("G4", "B4", "D5", "B4"), "G2"),
     ):
-        for p in rh_notes:
-            rh.append(music21.note.Note(p, quarterLength=1.0))
+        for n in make_notes(rh_notes):
+            rh.append(n)
         lh.append(music21.note.Note(lh_bass, quarterLength=4.0))
     rh.makeMeasures(inPlace=True)
     lh.makeMeasures(inPlace=True)
     s.insert(0, rh)
     s.insert(0, lh)
     return s
+
+
+def stub_musescore_render(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stub MuseScore CLI to write synthetic PDF/PNG/SVG outputs."""
+    monkeypatch.setattr("transcribe_music.score_utils.find_musescore_executable", lambda: "/usr/bin/mscore")
+
+    def _fake(cmd: list[str], **_kw: object) -> SimpleNamespace:
+        target = Path(cmd[cmd.index("-o") + 1])
+        if target.suffix == ".png":
+            target.with_name(f"{target.stem}-1.png").write_bytes(b"PNG")
+        else:
+            target.write_bytes(b"%PDF-1.4")
+        return SimpleNamespace(returncode=0, stderr="", stdout="")
+
+    monkeypatch.setattr("subprocess.run", _fake)
+
+
+def stub_homr(monkeypatch: pytest.MonkeyPatch, run_fn: Callable[..., SimpleNamespace]) -> None:
+    """Force homr OMR backend with a fake subprocess.run callback."""
+    monkeypatch.setattr("transcribe_music.transcribe.omr_pdf._find_audiveris_executable", lambda: None)
+    monkeypatch.setattr("shutil.which", lambda name: "/usr/local/bin/homr" if name == "homr" else None)
+    monkeypatch.setattr("subprocess.run", run_fn)
 
 
 def write_mxl_bytes(score: music21.stream.Score, tmp_path: Path) -> bytes:
@@ -133,9 +152,8 @@ def write_mxl_bytes(score: music21.stream.Score, tmp_path: Path) -> bytes:
 
 
 def write_pdf_file(path: Path, labels: tuple[str, ...] = ("Page 1", "Page 2")) -> Path:
-    """Write a minimal valid multi-page PDF without requiring external PDF libraries."""
-    page_ids = [3 + 2 * i for i in range(len(labels))]
-    kids = " ".join(f"{pid} 0 R" for pid in page_ids)
+    """Write a minimal valid multi-page PDF without external PDF libraries."""
+    kids = " ".join(f"{3 + 2 * i} 0 R" for i in range(len(labels)))
     objs = [
         b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
         f"2 0 obj\n<< /Type /Pages /Kids [{kids}] /Count {len(labels)} >>\nendobj\n".encode(),
@@ -146,19 +164,16 @@ def write_pdf_file(path: Path, labels: tuple[str, ...] = ("Page 1", "Page 2")) -
         objs.append(
             f"{pid} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents {cid} 0 R >>\nendobj\n".encode()
         )
-        objs.append(
-            f"{cid} 0 obj\n<< /Length {len(stream)} >>\nstream\n".encode() + stream + b"\nendstream\nendobj\n"
-        )
-    buf = bytearray(b"%PDF-1.4\n")
-    offsets = [0]
+        objs.append(f"{cid} 0 obj\n<< /Length {len(stream)} >>\nstream\n".encode() + stream + b"\nendstream\nendobj\n")
+    buf, offsets = bytearray(b"%PDF-1.4\n"), [0]
     for obj in objs:
         offsets.append(len(buf))
         buf.extend(obj)
-    xref_pos = len(buf)
+    xref = len(buf)
     buf.extend(f"xref\n0 {len(offsets)}\n0000000000 65535 f \n".encode())
     for off in offsets[1:]:
         buf.extend(f"{off:010d} 00000 n \n".encode())
-    buf.extend(f"trailer\n<< /Size {len(offsets)} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode())
+    buf.extend(f"trailer\n<< /Size {len(offsets)} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode())
     path.write_bytes(bytes(buf))
     return path
 
@@ -177,41 +192,34 @@ def write_gp5_file(
     gm = pytest.importorskip("guitarpro.models")
 
     song = gm.Song(title="GP5 Study", artist="Test Composer", tempo=108)
-    gtr_track = song.tracks[0]
-    gtr_track.name = "Nylon Guitar"
-    gtr_track.channel.instrument = 24
-    gtr_track.offset = capo
+    gtr = song.tracks[0]
+    gtr.name, gtr.channel.instrument, gtr.offset = "Nylon Guitar", 24, capo
     if tuning is not None:
-        gtr_track.strings = [gm.GuitarString(i + 1, val) for i, val in enumerate(tuning)]
+        gtr.strings = [gm.GuitarString(i + 1, val) for i, val in enumerate(tuning)]
     if with_drums:
-        drum_track = gm.Track(song, number=2, name="Drums", isPercussionTrack=True)
-        drum_track.channel.channel = 9
-        drum_track.measures.append(gm.Measure(drum_track, song.measureHeaders[0]))
-        song.tracks.append(drum_track)
-
+        drums = gm.Track(song, number=2, name="Drums", isPercussionTrack=True)
+        drums.channel.channel = 9
+        drums.measures.append(gm.Measure(drums, song.measureHeaders[0]))
+        song.tracks.append(drums)
     if with_effects:
         song.measureHeaders[0].isRepeatOpen = True
         song.measureHeaders[0].repeatClose = 2
 
-    v0 = gtr_track.measures[0].voices[0]
-    beat_groups = list(chord_beats) if chord_beats else [(nf,) for nf in notes]
-    for b_idx, group in enumerate(beat_groups):
+    v0 = gtr.measures[0].voices[0]
+    for b_idx, group in enumerate(list(chord_beats) if chord_beats else [(nf,) for nf in notes]):
         beat = gm.Beat(v0, duration=gm.Duration(value=4), status=gm.BeatStatus.normal)
         for string_num, fret in group:
             note = gm.Note(beat, value=fret, string=string_num, type=gm.NoteType.normal)
-            if with_effects:
-                if b_idx == 0:
-                    note.effect.hammer = True
-                    note.effect.palmMute = True
-                elif b_idx == 1:
-                    note.effect.slides = [gm.SlideType.shiftSlideTo]
-                    note.effect.harmonic = gm.NaturalHarmonic()
-                elif b_idx == 2:
-                    note.effect.bend = gm.BendEffect(
-                        type=gm.BendType.bend,
-                        value=100,
-                        points=[gm.BendPoint(0, 0), gm.BendPoint(6, 4), gm.BendPoint(12, 4)],
-                    )
+            if with_effects and b_idx == 0:
+                note.effect.hammer, note.effect.palmMute = True, True
+            elif with_effects and b_idx == 1:
+                note.effect.slides, note.effect.harmonic = [gm.SlideType.shiftSlideTo], gm.NaturalHarmonic()
+            elif with_effects and b_idx == 2:
+                note.effect.bend = gm.BendEffect(
+                    type=gm.BendType.bend,
+                    value=100,
+                    points=[gm.BendPoint(0, 0), gm.BendPoint(6, 4), gm.BendPoint(12, 4)],
+                )
             beat.notes.append(note)
         v0.beats.append(beat)
     guitarpro.write(song, str(path))
@@ -219,35 +227,33 @@ def write_gp5_file(
 
 
 def _gpif_envelope(
-    *,
     title: str,
     artist: str,
     tempo: int,
     tracks_xml: str,
     body_xml: str,
+    *,
     doctype: str = "",
     encoding: str = "utf-8",
-) -> str:
+) -> bytes:
     return (
         f'<?xml version="1.0" encoding="{encoding}"?>{doctype}<GPIF>'
         f"<Score><Title>{title}</Title><Artist>{artist}</Artist></Score>"
         f"<MasterTrack><Automations><Automation><Type>Tempo</Type><Value>{tempo} 2</Value></Automation></Automations></MasterTrack>"
         f"<Tracks>{tracks_xml}</Tracks>{body_xml}</GPIF>"
-    )
+    ).encode(encoding)
 
 
 def write_gpif_file(
     path: Path,
     *,
-    title: str = "GPIF Study",
-    artist: str = "GPIF Artist",
     tuning_low_to_high: str = "38 45 50 55 59 64",
     capo: int = 2,
     doctype: str = "",
     encoding: str = "utf-8",
 ) -> Path:
-    """Create a synthetic Guitar Pro 7/8 `.gp` archive with `Content/score.gpif`."""
-    tracks_xml = (
+    """Create a synthetic GP7/8 `.gp` archive with `Content/score.gpif`."""
+    tracks = (
         '<Track id="0"><Name>Lead Guitar</Name>'
         "<GeneralMidi><Program>27</Program><PrimaryChannel>0</PrimaryChannel></GeneralMidi>"
         f'<Staves><Staff><Properties><Property name="Tuning"><Pitches>{tuning_low_to_high}</Pitches></Property>'
@@ -255,7 +261,7 @@ def write_gpif_file(
         '<Track id="1"><Name>Drumkit</Name><InstrumentSet><Type>drumKit</Type></InstrumentSet>'
         "<GeneralMidi><Program>0</Program><PrimaryChannel>9</PrimaryChannel></GeneralMidi></Track>"
     )
-    body_xml = (
+    body = (
         '<MasterBars><MasterBar><Time>4/4</Time><Key><AccidentalCount>1</AccidentalCount></Key>'
         '<Repeat start="true" end="true" count="2"/><Bars>0 1</Bars></MasterBar></MasterBars>'
         '<Bars><Bar id="0"><Voices>0 -1</Voices></Bar><Bar id="1"><Voices>1 -1</Voices></Bar></Bars>'
@@ -264,8 +270,7 @@ def write_gpif_file(
         '<Beat id="1"><Rhythm ref="0"/><Notes>2</Notes></Beat>'
         '<Beat id="2"><Rhythm ref="1"/><Notes>3</Notes></Beat>'
         '<Beat id="3"><Rhythm ref="2"/><Notes></Notes></Beat></Beats>'
-        "<Notes>"
-        '<Note id="0"><Properties><Property name="String"><String>0</String></Property>'
+        '<Notes><Note id="0"><Properties><Property name="String"><String>0</String></Property>'
         '<Property name="Fret"><Fret>0</Fret></Property><Property name="PalmMuted"><Enable/></Property></Properties></Note>'
         '<Note id="1"><Properties><Property name="String"><String>5</String></Property>'
         '<Property name="Fret"><Fret>3</Fret></Property><Property name="HopOOrigin"><Enable/></Property></Properties></Note>'
@@ -273,126 +278,83 @@ def write_gpif_file(
         '<Property name="Fret"><Fret>5</Fret></Property><Property name="Bended"><Enable/></Property>'
         '<Property name="BendDestinationValue"><Float>100</Float></Property></Properties></Note>'
         '<Note id="3"><Properties><Property name="String"><String>4</String></Property>'
-        '<Property name="Fret"><Fret>12</Fret></Property><Property name="Harmonic"><Enable/></Property></Properties></Note>'
-        "</Notes>"
+        '<Property name="Fret"><Fret>12</Fret></Property><Property name="Harmonic"><Enable/></Property></Properties></Note></Notes>'
         '<Rhythms><Rhythm id="0"><NoteValue>Quarter</NoteValue></Rhythm>'
         '<Rhythm id="1"><NoteValue>Half</NoteValue></Rhythm>'
         '<Rhythm id="2"><NoteValue>Whole</NoteValue></Rhythm></Rhythms>'
     )
-    gpif_bytes = _gpif_envelope(
-        title=title,
-        artist=artist,
-        tempo=112,
-        tracks_xml=tracks_xml,
-        body_xml=body_xml,
-        doctype=doctype,
-        encoding=encoding,
-    ).encode(encoding)
     with zipfile.ZipFile(path, "w") as zf:
-        zf.writestr("Content/score.gpif", gpif_bytes)
+        zf.writestr("Content/score.gpif", _gpif_envelope("GPIF Study", "GPIF Artist", 112, tracks, body, doctype=doctype, encoding=encoding))
     return path
 
 
-def _encode_bcfz_literal_and_lz(bcfs: bytes) -> bytes:
-    """Encode a BCFS payload into a valid GP6 BCFZ bitstream exercising both literals and LZ copies."""
+def _encode_bcfz(bcfs: bytes) -> bytes:
+    """Encode BCFS bytes into a valid GP6 BCFZ bitstream exercising literals and LZ copies."""
     bits: list[int] = []
-
-    def _push_bits(val: int, count: int) -> None:
-        for shift in range(count - 1, -1, -1):
-            bits.append((val >> shift) & 1)
-
-    def _push_bits_rev(val: int, count: int) -> None:
-        for idx in range(count):
-            bits.append((val >> idx) & 1)
-
-    pos = 0
-    total = len(bcfs)
+    pos, total = 0, len(bcfs)
     while pos < total:
-        # Use a back-reference for zero runs to exercise the LZ decoder branch.
         if pos > 0 and bcfs[pos] == 0 and bcfs[pos - 1] == 0:
-            run_end = pos
-            while run_end < total and bcfs[run_end] == 0 and (run_end - pos) < 127:
-                run_end += 1
-            run_len = run_end - pos
-            if run_len >= 3:
+            end = pos
+            while end < total and bcfs[end] == 0 and (end - pos) < 127:
+                end += 1
+            if end - pos >= 3:
                 bits.append(1)
-                _push_bits(7, 4)
-                _push_bits_rev(1, 7)
-                _push_bits_rev(run_len, 7)
-                pos = run_end
+                bits.extend((7 >> s) & 1 for s in range(3, -1, -1))
+                bits.extend((1 >> i) & 1 for i in range(7))
+                bits.extend(((end - pos) >> i) & 1 for i in range(7))
+                pos = end
                 continue
         chunk = bcfs[pos : pos + 3]
         bits.append(0)
-        _push_bits_rev(len(chunk), 2)
-        for byte_val in chunk:
-            _push_bits(byte_val, 8)
+        bits.extend((len(chunk) >> i) & 1 for i in range(2))
+        for b in chunk:
+            bits.extend((b >> s) & 1 for s in range(7, -1, -1))
         pos += len(chunk)
 
     payload = bytearray(b"BCFZ" + struct.pack("<I", total))
-    cur = 0
-    for idx, bit in enumerate(bits):
-        cur = (cur << 1) | bit
-        if (idx + 1) % 8 == 0:
-            payload.append(cur)
-            cur = 0
-    if len(bits) % 8:
-        payload.append(cur << (8 - (len(bits) % 8)))
+    for i in range(0, len(bits), 8):
+        byte_bits = bits[i : i + 8]
+        val = 0
+        for bit in byte_bits:
+            val = (val << 1) | bit
+        payload.append(val << (8 - len(byte_bits)))
     return bytes(payload)
 
 
-def write_gpx_file(
-    path: Path,
-    *,
-    title: str = "GP6 Study",
-    artist: str = "GP6 Artist",
-    tuning_low_to_high: str = "40 45 50 55 59 64",
-    capo: int = 2,
-    compressed: bool = True,
-    doctype: str = "",
-) -> Path:
-    """Create a synthetic Guitar Pro 6 `.gpx` (BCFZ/BCFS) file with GP6 `<Track><Properties>`."""
-    tracks_xml = (
+def write_gpx_file(path: Path, *, compressed: bool = True, doctype: str = "") -> Path:
+    """Create a synthetic GP6 `.gpx` (BCFZ/BCFS) file."""
+    tracks = (
         '<Track id="0"><Name>Steel Guitar</Name>'
         "<GeneralMidi><Program>25</Program><PrimaryChannel>0</PrimaryChannel></GeneralMidi>"
-        f'<Properties><Property name="Tuning"><Pitches>{tuning_low_to_high}</Pitches></Property>'
-        f'<Property name="CapoFret"><Fret>{capo}</Fret></Property></Properties></Track>'
+        '<Properties><Property name="Tuning"><Pitches>40 45 50 55 59 64</Pitches></Property>'
+        '<Property name="CapoFret"><Fret>2</Fret></Property></Properties></Track>'
     )
-    body_xml = (
-        '<MasterBars><MasterBar><Time>4/4</Time><Key><AccidentalCount>0</AccidentalCount></Key>'
-        "<Bars>0</Bars></MasterBar></MasterBars>"
+    body = (
+        '<MasterBars><MasterBar><Time>4/4</Time><Key><AccidentalCount>0</AccidentalCount></Key><Bars>0</Bars></MasterBar></MasterBars>'
         '<Bars><Bar id="0"><Voices>0 -1 -1 -1</Voices></Bar></Bars>'
         '<Voices><Voice id="0"><Beats>0 1 2</Beats></Voice></Voices>'
         '<Beats><Beat id="0"><Rhythm ref="0"/><Notes>0</Notes></Beat>'
         '<Beat id="1"><Rhythm ref="0"/><Notes>1</Notes></Beat>'
         '<Beat id="2"><Rhythm ref="1"/><Notes>2</Notes></Beat></Beats>'
-        "<Notes>"
-        '<Note id="0"><Properties><Property name="String"><String>1</String></Property>'
+        '<Notes><Note id="0"><Properties><Property name="String"><String>1</String></Property>'
         '<Property name="Fret"><Fret>0</Fret></Property><Property name="HopoOrigin"><Enable/></Property></Properties></Note>'
         '<Note id="1"><Properties><Property name="String"><String>1</String></Property>'
         '<Property name="Fret"><Fret>2</Fret></Property><Property name="HopoDestination"><Enable/></Property></Properties></Note>'
         '<Note id="2"><Properties><Property name="String"><String>5</String></Property>'
-        '<Property name="Fret"><Fret>7</Fret></Property>'
-        '<Property name="HarmonicType"><HType>Natural</HType></Property></Properties></Note>'
-        "</Notes>"
-        '<Rhythms><Rhythm id="0"><NoteValue>Quarter</NoteValue></Rhythm>'
-        '<Rhythm id="1"><NoteValue>Half</NoteValue></Rhythm></Rhythms>'
+        '<Property name="Fret"><Fret>7</Fret></Property><Property name="HarmonicType"><HType>Natural</HType></Property></Properties></Note></Notes>'
+        '<Rhythms><Rhythm id="0"><NoteValue>Quarter</NoteValue></Rhythm><Rhythm id="1"><NoteValue>Half</NoteValue></Rhythm></Rhythms>'
     )
-    gpif_xml = _gpif_envelope(
-        title=title, artist=artist, tempo=100, tracks_xml=tracks_xml, body_xml=body_xml, doctype=doctype
-    ).encode()
-
-    sector = 4096
-    data_blocks = [gpif_xml[i : i + sector].ljust(sector, b"\x00") for i in range(0, len(gpif_xml), sector)]
-    sec0 = bytearray(sector)
-    sec1 = bytearray(sector)
+    gpif_xml = _gpif_envelope("GP6 Study", "GP6 Artist", 100, tracks, body, doctype=doctype)
+    sec = 4096
+    blocks = [gpif_xml[i : i + sec].ljust(sec, b"\x00") for i in range(0, len(gpif_xml), sec)]
+    sec1 = bytearray(sec)
     struct.pack_into("<I", sec1, 0, 2)
-    sec1[4 : 4 + len(b"score.gpif")] = b"score.gpif"
+    sec1[4:14] = b"score.gpif"
     struct.pack_into("<I", sec1, 0x8C, len(gpif_xml))
-    for idx in range(len(data_blocks)):
+    for idx in range(len(blocks)):
         struct.pack_into("<I", sec1, 0x94 + idx * 4, 2 + idx)
-
-    bcfs = b"BCFS" + bytes(sec0) + bytes(sec1) + b"".join(data_blocks)
-    path.write_bytes(_encode_bcfz_literal_and_lz(bcfs) if compressed else bcfs)
+    bcfs = b"BCFS" + bytes(sec) + bytes(sec1) + b"".join(blocks)
+    path.write_bytes(_encode_bcfz(bcfs) if compressed else bcfs)
     return path
 
 

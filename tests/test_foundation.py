@@ -7,11 +7,10 @@ import copy
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
-from types import SimpleNamespace
 
 import music21
 import pytest
-from conftest import make_notes, make_part_score, write_pdf_file
+from conftest import make_notes, make_part_score, stub_musescore_render, write_pdf_file
 
 from transcribe_music.cli import main
 from transcribe_music.export.musicxml import (
@@ -95,6 +94,8 @@ def test_export_musicxml_baseline_and_sqlite_catalog(tmp_path: Path) -> None:
     assert store.get_cached_job(job_hash) is None
 
     assert store.clear_cache() == 1 and not store.artifacts_dir.exists()
+    with pytest.raises(ValueError, match="Invalid job_hash"):
+        store.artifact_dir("../escape")
 
 
 def test_pdf_rasterization_and_missing_extra_hint(
@@ -265,18 +266,19 @@ def test_export_atomic_rollback_and_guitar_meta(
         TranscriptionConfig(instrument=Instrument.PIANO, transpose_semitones=2, target_key="G")
     with pytest.raises(ValueError, match="fretted instruments"):
         TranscriptionConfig(instrument=Instrument.PIANO, tuning="drop-d")
+    with pytest.raises(ValueError, match="capo"):
+        TranscriptionConfig(instrument=Instrument.GUITAR, capo=True)  # type: ignore[arg-type]
 
 
 def test_mxl_export_musescore_render_and_sqlite_migration(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     score = make_part_score(*make_notes(["C4", "E4", "G4", "C5"]), measured=True)
-    out_mxl = tmp_path / "exported.mxl"
+    out_mxl = tmp_path / "exported [1].mxl"
     metrics, warnings = export_musicxml(score, out_mxl, Instrument.VIOLA, title="Viola MXL")
     assert not warnings and metrics.note_count == 4
     with zipfile.ZipFile(out_mxl) as zf:
-        assert "META-INF/container.xml" in zf.namelist()
-        assert "score.musicxml" in zf.namelist()
+        assert {"META-INF/container.xml", "score.musicxml"} <= set(zf.namelist())
     loaded = load_digital_score(out_mxl)
     assert loaded.format_name == "mxl" and len(list(loaded.score.recurse().notes)) == 4
 
@@ -284,21 +286,9 @@ def test_mxl_export_musescore_render_and_sqlite_migration(
     with pytest.raises(RuntimeError, match="MuseScore Studio CLI"):
         render_score_with_musescore(out_mxl, RenderFormat.PDF)
 
-    monkeypatch.setattr("transcribe_music.score_utils.find_musescore_executable", lambda: "/usr/bin/mscore")
-
-    def _fake_render(cmd: list[str], **_kwargs: object) -> SimpleNamespace:
-        target = Path(cmd[cmd.index("-o") + 1])
-        if target.suffix == ".png":
-            target.with_name(f"{target.stem}-1.png").write_bytes(b"PNG")
-        else:
-            target.write_bytes(b"%PDF-1.4")
-        return SimpleNamespace(returncode=0, stderr="", stdout="")
-
-    monkeypatch.setattr("subprocess.run", _fake_render)
-    pdf_out = render_score_with_musescore(out_mxl, RenderFormat.PDF)
-    png_out = render_score_with_musescore(out_mxl, RenderFormat.PNG)
-    assert pdf_out.name == "exported.pdf" and pdf_out.is_file()
-    assert png_out.name == "exported-1.png" and png_out.is_file()
+    stub_musescore_render(monkeypatch)
+    assert render_score_with_musescore(out_mxl, RenderFormat.PDF).name == "exported [1].pdf"
+    assert render_score_with_musescore(out_mxl, RenderFormat.PNG).name == "exported [1]-1.png"
 
     # Legacy SQLite table without selected_capo migrates smoothly on write
     legacy_cache = tmp_path / ".legacy_cache"
@@ -306,25 +296,11 @@ def test_mxl_export_musescore_render_and_sqlite_migration(
     store = CatalogStore(legacy_cache)
     with open_sqlite(store.db_path) as con:
         con.execute(
-            """
-            CREATE TABLE jobs (
-                job_hash TEXT PRIMARY KEY,
-                source_type TEXT NOT NULL,
-                source_ref TEXT NOT NULL,
-                instrument TEXT NOT NULL,
-                config_json TEXT NOT NULL,
-                musicxml_path TEXT NOT NULL,
-                measure_count INTEGER NOT NULL,
-                note_count INTEGER NOT NULL,
-                chord_count INTEGER NOT NULL,
-                fingering_count INTEGER NOT NULL,
-                backend TEXT,
-                selected_part TEXT,
-                elapsed_sec REAL NOT NULL,
-                warnings_json TEXT NOT NULL,
-                created_at TEXT NOT NULL
-            )
-            """
+            "CREATE TABLE jobs (job_hash TEXT PRIMARY KEY, source_type TEXT NOT NULL, source_ref TEXT NOT NULL,"
+            " instrument TEXT NOT NULL, config_json TEXT NOT NULL, musicxml_path TEXT NOT NULL,"
+            " measure_count INTEGER NOT NULL, note_count INTEGER NOT NULL, chord_count INTEGER NOT NULL,"
+            " fingering_count INTEGER NOT NULL, backend TEXT, selected_part TEXT,"
+            " elapsed_sec REAL NOT NULL, warnings_json TEXT NOT NULL, created_at TEXT NOT NULL)"
         )
     cfg = TranscriptionConfig(instrument=Instrument.GUITAR, capo=2, cache_dir=legacy_cache)
     jh = compute_job_hash(SourceType.DIGITAL, "x", cfg)
@@ -382,24 +358,7 @@ def test_title_casing_metadata_overrides_and_key_mode_refinement(tmp_path: Path)
     assert auto_root.findtext(".//measure[@number='1']/attributes/key/mode") == "minor"
 
     custom_out = tmp_path / "custom.musicxml"
-    assert (
-        main(
-            [
-                "convert",
-                str(mid_in),
-                "-i",
-                "piano",
-                "--title",
-                "op94_no3_custom_slug",
-                "--composer",
-                "Franz Schubert",
-                "--no-cache",
-                "-o",
-                str(custom_out),
-            ]
-        )
-        == 0
-    )
+    assert main(["convert", str(mid_in), "-i", "piano", "--title", "op94_no3_custom_slug", "--composer", "Franz Schubert", "--no-cache", "-o", str(custom_out)]) == 0
     custom_root = ET.parse(custom_out).getroot()
     assert custom_root.findtext("work/work-title") == "op94_no3_custom_slug"
     assert custom_root.findtext("movement-title") == "op94_no3_custom_slug"
@@ -407,3 +366,4 @@ def test_title_casing_metadata_overrides_and_key_mode_refinement(tmp_path: Path)
 
     with pytest.raises(SystemExit):
         main(["convert", str(mid_in), "-i", "piano", "--dpi", "abc"])
+    assert main(["convert", str(mid_in), "-i", "piano", "--tuning", "drop-d"]) == 1
