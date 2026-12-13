@@ -51,6 +51,28 @@ def find_musescore_executable() -> str | None:
     )
 
 
+def run_subprocess(
+    cmd: Sequence[str],
+    *,
+    timeout: float,
+    timeout_msg: str,
+    cwd: Path | str | None = None,
+) -> subprocess.CompletedProcess[str]:
+    """Run an external CLI tool capturing text output and raising RuntimeError on timeout."""
+    kw: dict[str, object] = {"cwd": str(cwd)} if cwd is not None else {}
+    try:
+        return subprocess.run(
+            list(cmd),
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            **kw,  # type: ignore[arg-type]
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(timeout_msg) from exc
+
+
 def run_musescore(
     src: Path,
     dst: Path,
@@ -63,16 +85,11 @@ def run_musescore(
     mscore_bin = find_musescore_executable()
     if mscore_bin is None:
         raise RuntimeError(missing_msg)
-    try:
-        proc = subprocess.run(
-            [mscore_bin, str(src.resolve()), "-o", str(dst.resolve())],
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-        )
-    except subprocess.TimeoutExpired as exc:
-        raise RuntimeError(f"MuseScore timed out while {fail_context}.") from exc
+    proc = run_subprocess(
+        [mscore_bin, str(src.resolve()), "-o", str(dst.resolve())],
+        timeout=timeout,
+        timeout_msg=f"MuseScore timed out while {fail_context}.",
+    )
     if proc.returncode != 0:
         detail = proc.stderr.strip() or proc.stdout.strip() or "unknown error"
         raise RuntimeError(f"MuseScore failed {fail_context}: {detail}")

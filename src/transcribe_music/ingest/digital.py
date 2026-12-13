@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import shutil
-import subprocess
 import tempfile
 import zipfile
 from dataclasses import dataclass, field
@@ -23,6 +22,7 @@ from transcribe_music.score_utils import (
     get_guitar_track_meta,
     iter_playable_notes,
     run_musescore,
+    run_subprocess,
 )
 
 MUSICXML_EXTENSIONS = frozenset({".musicxml", ".xml", ".mxl"})
@@ -142,12 +142,10 @@ def _load_lilypond_file(path: Path) -> LoadedDigitalScore:
             f"Cannot parse LilyPond ({path.name}) because 'ly' (python-ly) was not found. "
             "Install python-ly or export the score as .musicxml/.mid."
         )
-    proc = subprocess.run(
+    proc = run_subprocess(
         [ly_bin, "musicxml", str(path.resolve())],
-        check=False,
-        capture_output=True,
-        text=True,
-        timeout=120,
+        timeout=120.0,
+        timeout_msg=f"python-ly timed out while converting {path.name} to MusicXML.",
     )
     xml_text = proc.stdout or ""
     if proc.returncode != 0 or ("<score-partwise" not in xml_text and "<score-timewise" not in xml_text):
@@ -181,8 +179,11 @@ def load_digital_score(
         supported = ", ".join(sorted(DIGITAL_EXTENSIONS))
         raise ValueError(f"Unsupported digital score format {suffix!r}. Supported: {supported}")
 
-    if suffix in {".mxl", ".capx", ".mscz", ".gp"} and zipfile.is_zipfile(src):
-        check_zip_safety(src, check_xml=True)
+    if suffix in {".mxl", ".capx", ".mscz", ".gp"}:
+        if zipfile.is_zipfile(src):
+            check_zip_safety(src, check_xml=True)
+        else:
+            parse_safe_xml(src.read_bytes(), src.name, allow_doctype=True, build_tree=False)
     elif suffix in {".xml", ".musicxml", ".mei", ".mscx"}:
         parse_safe_xml(src.read_bytes(), src.name, allow_doctype=True, build_tree=False)
 

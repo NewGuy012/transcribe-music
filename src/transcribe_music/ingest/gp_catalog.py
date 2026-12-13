@@ -141,7 +141,10 @@ def _collect_gp_entries(target_dir: Path) -> list[tuple[str, str, str | None, st
     for path in sorted(target_dir.rglob("*")):
         if not path.is_file() or path.name.startswith("."):
             continue
-        if path.is_symlink() and not path.resolve().is_relative_to(base_resolved):
+        try:
+            if not path.resolve().is_relative_to(base_resolved):
+                continue
+        except OSError:
             continue
         rel = path.relative_to(target_dir).as_posix()
         ext = path.suffix.lower()
@@ -374,8 +377,9 @@ def extract_gp_catalog_member(gp_dir: Path | str, member_ref: str, dest: Path) -
         if kind == "tar":
             data = read_bounded_tar_member(archive_path, clean_member)
         else:
-            targets = {clean_member, f"./{clean_member}"}
-            data = read_bounded_zip_member(archive_path, lambda name: name in targets)
+            data = read_bounded_zip_member(
+                archive_path, lambda name: _safe_archive_member_name(name) == clean_member
+            )
             if data is None:
                 raise FileNotFoundError(f"Member '{clean_member}' not found inside {archive_path}")
         return atomic_write_bytes(dest, data)

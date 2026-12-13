@@ -308,8 +308,11 @@ def _fetch_openscore_sq_index() -> list[dict[str, Any]]:
         name = (row.get("name") or "").strip()
         if not score_id or not rel_dir:
             continue
+        try:
+            mxl_rel = sanitize_relative_member(f"{rel_dir}/sq{score_id}.mxl")
+        except ValueError:
+            continue
         title = name or rel_dir.rsplit("/", 1)[-1].replace("_", " ")
-        mxl_rel = f"{rel_dir}/sq{score_id}.mxl"
         records.append(
             {
                 "title": title,

@@ -37,17 +37,27 @@ _MAX_REDIRECTS = 5
 _NUMERIC_HOST_RE = re.compile(
     r"(?:0x[0-9a-f]+|0[0-7]+|\d+)(?:\.(?:0x[0-9a-f]+|0[0-7]+|\d+)){0,3}"
 )
-_XML_EXTS = frozenset({".xml", ".musicxml", ".mei", ".mscx"})
+_XML_EXTS = frozenset({".xml", ".musicxml", ".mei", ".mscx", ".gpif"})
 _STRIP_REDIRECT_HEADERS = frozenset({"authorization", "proxy-authorization", "cookie"})
+_NAT64_WELL_KNOWN = ipaddress.ip_network("64:ff9b::/96")
+_NAT64_LOCAL = ipaddress.ip_network("64:ff9b:1::/48")
+_IPV4_COMPAT_V6 = ipaddress.ip_network("::/96")
 
 
 def _host_port(url: str) -> tuple[str, int]:
     parsed = urlparse(url)
-    return (parsed.hostname or "").lower(), parsed.port or 443
+    return (parsed.hostname or "").lower().rstrip("."), parsed.port or 443
 
 
 def _require_public_ip(addr: str) -> None:
     ip = ipaddress.ip_address(addr)
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip in _NAT64_LOCAL:
+            raise ValueError(f"Non-public IP download host is not permitted: {addr!r}")
+        if ip in _NAT64_WELL_KNOWN or ip in _IPV4_COMPAT_V6:
+            embedded = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+            if not embedded.is_global or embedded.is_multicast:
+                raise ValueError(f"Non-public IP download host is not permitted: {addr!r}")
     if not ip.is_global or ip.is_multicast:
         raise ValueError(f"Non-public IP download host is not permitted: {addr!r}")
 
@@ -61,7 +71,7 @@ def validate_https_url(url: str) -> str:
         _ = parsed.port
     except ValueError as exc:
         raise ValueError(f"Invalid port in download URL: {url!r}") from exc
-    host = (parsed.hostname or "").lower()
+    host = (parsed.hostname or "").lower().rstrip(".")
     if (
         parsed.scheme.lower() != "https"
         or not host
@@ -159,9 +169,13 @@ def open_https_response(
     req = urllib.request.Request(clean_url, headers=req_headers)
     opener = urllib.request.build_opener(_SafeHTTPSHandler(), _SafeHttpsRedirectHandler())
     resp = opener.open(req, timeout=timeout)
-    final_url = resp.geturl() if hasattr(resp, "geturl") else getattr(resp, "url", None)
-    if isinstance(final_url, str) and final_url:
-        validate_https_url(final_url)
+    try:
+        final_url = resp.geturl() if hasattr(resp, "geturl") else getattr(resp, "url", None)
+        if isinstance(final_url, str) and final_url:
+            validate_https_url(final_url)
+    except Exception:
+        resp.close()
+        raise
     return resp
 
 

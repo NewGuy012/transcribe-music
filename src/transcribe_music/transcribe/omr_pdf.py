@@ -4,15 +4,22 @@ from __future__ import annotations
 
 import copy
 import shutil
-import subprocess
 import sys
 from pathlib import Path
 from typing import Literal
 
 import music21
 
+from transcribe_music.ingest._io import MAX_MEMBER_BYTES
 from transcribe_music.models import FRETTED_INSTRUMENTS, Instrument, OmrBackend
-from transcribe_music.score_utils import coerce_to_score, find_executable, iter_playable_notes
+from transcribe_music.score_utils import (
+    coerce_to_score,
+    find_executable,
+    iter_playable_notes,
+    run_subprocess,
+)
+
+_MAX_PDF_PAGES = 200
 
 
 def render_pdf_pages(
@@ -28,6 +35,8 @@ def render_pdf_pages(
         raise FileNotFoundError(f"PDF file not found: {pdf_path}")
     if pdf_path.suffix.lower() != ".pdf":
         raise ValueError(f"Sheet music input must be a .pdf file, got: {pdf_path.suffix}")
+    if pdf_path.stat().st_size > MAX_MEMBER_BYTES:
+        raise ValueError(f"{pdf_path.name} exceeds {MAX_MEMBER_BYTES} byte safety limit.")
 
     try:
         import pypdfium2 as pdfium
@@ -44,16 +53,24 @@ def render_pdf_pages(
 
     doc = pdfium.PdfDocument(str(pdf_path))
     try:
-        if len(doc) == 0:
+        n_pages = len(doc)
+        if n_pages == 0:
             raise ValueError(f"PDF has zero pages: {pdf_path}")
+        if n_pages > _MAX_PDF_PAGES:
+            raise ValueError(
+                f"PDF exceeds {_MAX_PDF_PAGES} page OMR safety limit (got {n_pages} pages)."
+            )
         for idx, page in enumerate(doc, start=1):
-            bitmap = page.render(scale=scale)
             try:
-                page_path = out_dir / f"page_{idx:03d}.png"
-                bitmap.to_pil().convert("RGB").save(str(page_path))
-                image_paths.append(page_path)
+                bitmap = page.render(scale=scale)
+                try:
+                    page_path = out_dir / f"page_{idx:03d}.png"
+                    bitmap.to_pil().convert("RGB").save(str(page_path))
+                    image_paths.append(page_path)
+                finally:
+                    bitmap.close()
             finally:
-                bitmap.close()
+                page.close()
     finally:
         doc.close()
 
@@ -109,7 +126,12 @@ def _run_audiveris_batch(pdf_path: Path, work_dir: Path) -> list[Path]:
         "--",
         str(Path(pdf_path).resolve()),
     ]
-    proc = subprocess.run(cmd, check=False, cwd=str(out_dir), capture_output=True, text=True, timeout=900)
+    proc = run_subprocess(
+        cmd,
+        cwd=out_dir,
+        timeout=900.0,
+        timeout_msg=f"Audiveris OMR timed out processing {pdf_path.name}.",
+    )
 
     for ext in ("*.mxl", "*.musicxml"):
         if files := sorted(out_dir.rglob(ext)):
@@ -155,13 +177,11 @@ def _run_homr_batch(image_paths: list[Path], work_dir: Path) -> list[Path]:
         stale.unlink(missing_ok=True)
 
     cmd = _build_homr_command(image_paths)
-    proc = subprocess.run(
+    proc = run_subprocess(
         cmd,
-        check=False,
-        cwd=str(work_dir),
-        capture_output=True,
-        text=True,
+        cwd=work_dir,
         timeout=max(300, 120 * len(image_paths)),
+        timeout_msg=f"homr OMR timed out processing {len(image_paths)} page(s).",
     )
     if proc.returncode != 0:
         raise RuntimeError(f"homr OMR failed: {proc.stderr.strip() or proc.stdout.strip()}")
