@@ -142,7 +142,8 @@ def _apply_score_transposition(
         iv = music21.interval.Interval(s_pitch, d_pitch)
 
     had_ks = bool(list(score.recurse().getElementsByClass(music21.key.KeySignature)))
-    if iv.semitones != 0:
+    needs_respell = src_key.tonic.name != dst_key.tonic.name
+    if iv.semitones != 0 or needs_respell:
         score.transpose(iv, inPlace=True)
     if not had_ks:
         inserted_key = music21.key.Key(dst_key.tonic, src_key.mode)

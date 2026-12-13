@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import re
 from dataclasses import dataclass, field
 from fractions import Fraction
 from statistics import median
@@ -31,20 +32,8 @@ from transcribe_music.score_utils import (
 )
 
 _INSTRUMENT_KEYWORDS: dict[Instrument, tuple[str, ...]] = {
-    Instrument.PIANO: ("piano", "klavier", "pno", "keyboard", "rh", "lh", "right", "left"),
-    Instrument.GUITAR: (
-        "guitar",
-        "chitarra",
-        "gitarre",
-        "guitare",
-        "gtr",
-        "lead",
-        "rhythm",
-        "acoustic",
-        "electric",
-        "nylon",
-        "steel",
-    ),
+    Instrument.PIANO: ("piano", "klavier", "pno", "keyboard", "rh", "lh", "right hand", "left hand"),
+    Instrument.GUITAR: ("guitar", "chitarra", "gitarre", "guitare", "gtr", "nylon", "steel"),
     Instrument.BASS: (
         "bass guitar",
         "electric bass",
@@ -64,8 +53,15 @@ _INSTRUMENT_KEYWORDS: dict[Instrument, tuple[str, ...]] = {
     Instrument.CELLO: ("cello", "violoncello", "violoncelle", "vc"),
 }
 
-_BASS_FALSE_POSITIVES = ("bassoon", "clarinet", "trombone", "tuba", "drum", "sax")
+_KEYWORD_FALSE_POSITIVES: dict[Instrument, tuple[str, ...]] = {
+    Instrument.BASS: ("bassoon", "clarinet", "trombone", "tuba", "drum", "sax"),
+    Instrument.VIOLA: ("sax", "clarinet", "flute", "voice", "vocal", "choir", "trombone", "horn", "recorder", "oboe"),
+}
 _ENSEMBLE_PENALTY_TOKENS = ("tutti", "ripieno", "orchestra", "continuo", "bassi", "rip.")
+
+
+def _contains_word(text: str, keyword: str) -> bool:
+    return re.search(rf"(?<![a-z]){re.escape(keyword)}(?![a-z])", text) is not None
 
 
 @dataclass(frozen=True)
@@ -167,10 +163,9 @@ def _score_part_for_instrument(
         score += 100.0
         exact_match = True
 
-    is_bass_false_pos = instrument == Instrument.BASS and any(
-        tok in haystack for tok in _BASS_FALSE_POSITIVES
-    )
-    if not is_bass_false_pos and any(kw in haystack for kw in keywords):
+    false_positives = _KEYWORD_FALSE_POSITIVES.get(instrument, ())
+    is_false_pos = any(tok in haystack for tok in false_positives)
+    if not is_false_pos and any(_contains_word(haystack, kw) for kw in keywords):
         score += 80.0
         exact_match = True
 
@@ -313,8 +308,15 @@ def _split_single_part_piano(src_part: music21.stream.Part) -> tuple[music21.str
         if ts is not None:
             active_bar_ql = Fraction(ts.barDuration.quarterLength).limit_denominator(24)
 
+        m_dur = to_frac(m.duration.quarterLength)
+        is_pickup = m_idx == 0 and (m.number == 0 or (m.paddingLeft or 0) > 0) and 0 < m_dur < active_bar_ql
+        bar_ql = m_dur if is_pickup else active_bar_ql
+
         rh_m = music21.stream.Measure(number=m.number)
         lh_m = music21.stream.Measure(number=m.number)
+        if m.paddingLeft:
+            rh_m.paddingLeft = m.paddingLeft
+            lh_m.paddingLeft = m.paddingLeft
 
         if m_idx == 0:
             rh_m.insert(0, music21.clef.TrebleClef())
@@ -341,10 +343,14 @@ def _split_single_part_piano(src_part: music21.stream.Part) -> tuple[music21.str
 
         for el in iter_playable_notes(m):
             off = to_frac(el.getOffsetInHierarchy(m))
-            dur = max(Fraction(1, 8), to_frac(el.duration.quarterLength))
             pitches = sorted(element_midis(el))
             if not pitches:
                 continue
+            if el.duration.isGrace:
+                target_m = rh_m if (sum(pitches) / len(pitches)) >= 60 else lh_m
+                target_m.insert(min(off, bar_ql), copy.deepcopy(el))
+                continue
+            dur = max(Fraction(1, 8), to_frac(el.duration.quarterLength))
             if len(pitches) == 1:
                 (rh_events if pitches[0] >= 60 else lh_events).append((off, dur, pitches, el.tie))
             else:
@@ -356,8 +362,8 @@ def _split_single_part_piano(src_part: music21.stream.Part) -> tuple[music21.str
                 if l_p:
                     lh_events.append((off, dur, l_p, el.tie))
 
-        _insert_grouped_events(rh_m, rh_events, active_bar_ql)
-        _insert_grouped_events(lh_m, lh_events, active_bar_ql)
+        _insert_grouped_events(rh_m, rh_events, bar_ql)
+        _insert_grouped_events(lh_m, lh_events, bar_ql)
         rh.append(rh_m)
         lh.append(lh_m)
 

@@ -18,6 +18,7 @@ from transcribe_music.score_utils import (
     attach_guitar_techniques,
     build_fretted_element,
     element_midis,
+    is_power_of_two,
     mark_tie,
     set_guitar_track_meta,
     try_int,
@@ -118,7 +119,11 @@ def _build_gp_score(
 
         for m_idx, gm in enumerate(track.measures):
             m21_m = music21.stream.Measure(number=gm.number)
-            ts_sig = gm.ts if (gm.ts and gm.ts[0] > 0 and gm.ts[1] > 0) else prev_ts
+            ts_sig = (
+                gm.ts
+                if (gm.ts and gm.ts[0] > 0 and 1 <= gm.ts[1] <= 64 and is_power_of_two(gm.ts[1]))
+                else prev_ts
+            )
             prev_ts = ts_sig
             if emitted_ts != ts_sig:
                 m21_m.insert(0, music21.meter.TimeSignature(f"{ts_sig[0]}/{ts_sig[1]}"))

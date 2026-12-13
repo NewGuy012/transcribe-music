@@ -181,16 +181,19 @@ def parse_key_spec(key_str: str) -> music21.key.Key:
         mode = "minor"
     else:
         mode = "major"
-    return music21.key.Key(f"{step}{acc}", mode)
+    key_obj = music21.key.Key(f"{step}{acc}", mode)
+    if abs(int(key_obj.sharps)) > 7:
+        raise ValueError(
+            f"Unsupported key {key_str!r}: only standard key signatures (-7..7 accidentals) are supported."
+        )
+    return key_obj
 
 
 def _fix_slice_boundary_ties(kept: list[music21.stream.Measure]) -> None:
     """Clear or mend dangling ties on the opening/closing notes of a sliced measure range."""
-    first_notes = [el for el in iter_playable_notes(kept[0])]
-    last_notes = [el for el in iter_playable_notes(kept[-1])]
-    if first_notes:
+    for st in list(kept[0].getElementsByClass(music21.stream.Voice)) or [kept[0]]:
         seen_start_pcs: set[tuple[int, ...]] = set()
-        for el in first_notes:
+        for el in iter_playable_notes(st):
             sig = tuple(element_midis(el))
             if el.tie is not None:
                 if el.tie.type == "stop" and sig not in seen_start_pcs:
@@ -199,9 +202,9 @@ def _fix_slice_boundary_ties(kept: list[music21.stream.Measure]) -> None:
                     el.tie = music21.tie.Tie("start")
             if el.tie is not None and el.tie.type in {"start", "continue"}:
                 seen_start_pcs.add(sig)
-    if last_notes:
+    for st in list(kept[-1].getElementsByClass(music21.stream.Voice)) or [kept[-1]]:
         open_pcs: set[tuple[int, ...]] = set()
-        for el in reversed(last_notes):
+        for el in reversed(list(iter_playable_notes(st))):
             sig = tuple(element_midis(el))
             if el.tie is not None:
                 if el.tie.type == "start" and sig not in open_pcs:
@@ -242,10 +245,15 @@ def slice_score_measures(
         if not measures:
             continue
 
+        has_explicit_numbers = any(m.number is not None and m.number > 0 for m in measures)
         active: dict[type[object], object] = {}
         kept: list[music21.stream.Measure] = []
         for idx, m in enumerate(measures, start=1):
-            m_num = m.number if (m.number is not None and m.number >= 0) else idx
+            m_num = (
+                m.number
+                if (has_explicit_numbers and m.number is not None and m.number >= 0)
+                else idx
+            )
             max_measure_found = max(max_measure_found, m_num)
             if m_num < start:
                 for cls in attr_classes:
@@ -598,7 +606,8 @@ def replace_or_insert_initial_clef(
         target.insert(0, new_clef)
 
 
-def _is_pow2(n: int) -> bool:
+def is_power_of_two(n: int) -> bool:
+    """Return True when `n` is a positive power of two."""
     return n > 0 and (n & (n - 1)) == 0
 
 
@@ -606,19 +615,19 @@ def split_tuplet_interval(onset: Fraction, end: Fraction) -> list[tuple[Fraction
     """Keep tuplet spans beat-local by splitting non-binary endpoints at integer beats."""
     if onset >= end:
         return []
-    if _is_pow2(onset.denominator) and _is_pow2(end.denominator):
+    if is_power_of_two(onset.denominator) and is_power_of_two(end.denominator):
         return [(onset, end)]
 
     segments: list[tuple[Fraction, Fraction]] = []
     cur = onset
-    if not _is_pow2(cur.denominator):
+    if not is_power_of_two(cur.denominator):
         first_beat_end = Fraction(math.floor(cur) + 1, 1)
         if end <= first_beat_end:
             return [(cur, end)]
         segments.append((cur, first_beat_end))
         cur = first_beat_end
 
-    if not _is_pow2(end.denominator):
+    if not is_power_of_two(end.denominator):
         last_beat_start = Fraction(math.floor(end), 1)
         if cur < last_beat_start:
             segments.append((cur, last_beat_start))

@@ -66,7 +66,7 @@ def compute_job_hash(
     """Compute a deterministic cache key for a score conversion/OMR job."""
     is_fretted = config.instrument in FRETTED_INSTRUMENTS
     payload = {
-        "pipeline_version": "v9",
+        "pipeline_version": "v10",
         "source_type": source_type.value,
         "source_identity": source_identity,
         "instrument": config.instrument.value,

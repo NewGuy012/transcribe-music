@@ -118,8 +118,8 @@ def _resolve_key_context(
     ref_score: music21.stream.Score,
     *,
     need_roman_key: bool,
-) -> tuple[list[tuple[float, int]], int, music21.key.Key | None]:
-    """Extract sorted KeySignature offsets/sharps and optional Key object for Roman numerals."""
+) -> tuple[list[tuple[float, int, music21.key.Key | None]], int, music21.key.Key | None]:
+    """Extract sorted KeySignature timeline (with optional Key mode) and fallback Key."""
     anchor: music21.stream.Stream = ref_score.parts[0] if ref_score.parts else ref_score
     ks_events: list[tuple[float, music21.key.KeySignature]] = []
     for ks in anchor.recurse().getElementsByClass(music21.key.KeySignature):
@@ -134,19 +134,28 @@ def _resolve_key_context(
     resolved_key = resolve_initial_key(ref_score, first_ks) if (not ks_events or need_roman_key) else None
     if not ks_events:
         return [], (int(resolved_key.sharps) if resolved_key is not None else 0), resolved_key
-    sig_timeline = [(off, int(ks.sharps)) for off, ks in ks_events]
+    sig_timeline = [
+        (off, int(ks.sharps), ks if isinstance(ks, music21.key.Key) else None)
+        for off, ks in ks_events
+    ]
     return sig_timeline, sig_timeline[0][1], resolved_key if need_roman_key else None
 
 
-def _sharps_at_offset(
-    sig_timeline: list[tuple[float, int]],
+def _key_context_at_offset(
+    sig_timeline: list[tuple[float, int, music21.key.Key | None]],
     fallback_sharps: int,
+    fallback_key: music21.key.Key | None,
     beat_offset: float,
-) -> int:
+) -> tuple[int, music21.key.Key | None]:
     if not sig_timeline:
-        return fallback_sharps
-    idx = bisect_right(sig_timeline, beat_offset + 1e-6, key=itemgetter(0)) - 1
-    return sig_timeline[max(0, idx)][1]
+        return fallback_sharps, fallback_key
+    idx = max(0, bisect_right(sig_timeline, beat_offset + 1e-6, key=itemgetter(0)) - 1)
+    _, sharps, explicit_key = sig_timeline[idx]
+    if explicit_key is not None:
+        return sharps, explicit_key
+    if sharps != sig_timeline[0][1]:
+        return sharps, music21.key.KeySignature(sharps).asKey()
+    return sharps, fallback_key
 
 
 def _chunk_span(start: float, end: float, step: float) -> list[tuple[float, float]]:
@@ -422,7 +431,9 @@ def annotate_chords(
     for w_idx, tmpl in enumerate(decoded):
         beat_offset, w_end = windows[w_idx]
         win_dur = max(0.25, w_end - beat_offset)
-        sharps = _sharps_at_offset(sig_timeline, fallback_sharps, beat_offset)
+        sharps, active_rn_key = _key_context_at_offset(
+            sig_timeline, fallback_sharps, roman_key, beat_offset
+        )
         label = _format_window_label(
             tmpl,
             bass_pcs[w_idx],
@@ -440,10 +451,7 @@ def annotate_chords(
             continue
 
         rn_expr: music21.expressions.TextExpression | None = None
-        if roman_numerals and roman_key is not None:
-            active_rn_key = roman_key
-            if sig_timeline and sharps != sig_timeline[0][1]:
-                active_rn_key = music21.key.KeySignature(sharps).asKey()
+        if roman_numerals and active_rn_key is not None:
             try:
                 rn = music21.roman.romanNumeralFromChord(cs, active_rn_key)
                 rn_expr = music21.expressions.TextExpression(rn.figure)

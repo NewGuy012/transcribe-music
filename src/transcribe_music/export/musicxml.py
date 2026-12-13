@@ -619,10 +619,12 @@ def _build_staff_details_element(
     meta: GuitarTrackMeta,
     *,
     staff_number: int | None = None,
+    include_staff_lines: bool = True,
 ) -> ET.Element:
     attrib = {"number": str(staff_number)} if staff_number is not None else {}
     details = ET.Element("staff-details", attrib)
-    ET.SubElement(details, "staff-lines").text = str(len(meta.open_string_midi))
+    if include_staff_lines:
+        ET.SubElement(details, "staff-lines").text = str(len(meta.open_string_midi))
     for line_idx, midi_val in enumerate(reversed(meta.open_string_midi), start=1):
         pitch = music21.pitch.Pitch(midi=midi_val)
         tuning_el = ET.SubElement(details, "staff-tuning", {"line": str(line_idx)})
@@ -745,7 +747,7 @@ def _apply_guitar_staff_layout(
 
     if guitar_staff == GuitarStaffMode.NOTATION:
         if not first_attrs.findall("staff-details"):
-            first_attrs.append(_build_staff_details_element(guitar_meta))
+            first_attrs.append(_build_staff_details_element(guitar_meta, include_staff_lines=False))
             _sort_children_by_order(first_attrs, _ATTR_TAG_ORDER)
         return True
 
@@ -886,13 +888,15 @@ def _validate_part_measures(parts: list[ET.Element]) -> None:
 
         for measure in part.findall("measure"):
             m_num = measure.attrib.get("number", "?")
-            rests_by_staff: dict[str, int] = {}
+            rests_by_staff_voice: dict[tuple[str, str], int] = {}
             for note_el in measure.findall("./note"):
                 rest_el = note_el.find("rest")
                 if rest_el is not None and rest_el.attrib.get("measure") == "yes":
                     staff_id = note_el.findtext("staff") or "1"
-                    rests_by_staff[staff_id] = rests_by_staff.get(staff_id, 0) + 1
-            if any(cnt > 1 for cnt in rests_by_staff.values()):
+                    voice_id = note_el.findtext("voice") or "1"
+                    key = (staff_id, voice_id)
+                    rests_by_staff_voice[key] = rests_by_staff_voice.get(key, 0) + 1
+            if any(cnt > 1 for cnt in rests_by_staff_voice.values()):
                 raise ValueError(f"Measure {m_num} contains duplicate whole-measure rests")
 
             for attrs in measure.findall("attributes"):

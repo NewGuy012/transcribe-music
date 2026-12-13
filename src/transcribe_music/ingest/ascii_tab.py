@@ -14,6 +14,7 @@ from transcribe_music.score_utils import (
     attach_guitar_techniques,
     build_fretted_element,
     fill_stream_rest_gaps,
+    is_power_of_two,
     set_guitar_track_meta,
 )
 
@@ -128,7 +129,7 @@ def parse_ascii_tab_file(path: Path) -> tuple[music21.stream.Score, list[str]]:
                 ts_m = re.match(r"^(\d+)/(\d+)", val)
                 if ts_m:
                     num, den = int(ts_m.group(1)), int(ts_m.group(2))
-                    if num > 0 and 1 <= den <= 64 and (den & (den - 1)) == 0:
+                    if num > 0 and 1 <= den <= 64 and is_power_of_two(den):
                         ts_str = f"{num}/{den}"
             elif key == "capo":
                 num_m = re.search(r"\d+", val)
@@ -211,7 +212,7 @@ def parse_ascii_tab_file(path: Path) -> tuple[music21.stream.Score, list[str]]:
             m21_measure = music21.stream.Measure(number=measure_num)
             if measure_num == 1:
                 m21_measure.insert(0, music21.meter.TimeSignature(ts_str))
-                if tempo_bpm is not None:
+                if tempo_bpm is not None and tempo_bpm > 0:
                     m21_measure.insert(0, music21.tempo.MetronomeMark(number=tempo_bpm))
             if repeat_start:
                 m21_measure.leftBarline = music21.bar.Repeat(direction="start")
