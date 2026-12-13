@@ -28,7 +28,7 @@
 | **Guitar** | Treble `8vb` normalization, custom tunings/`--capo auto`, locked-TAB or 24-fret Viterbi solver, power/sus chords, `notation` / `tab` / `both` export |
 | **Bass** | Bass `8vb` normalization, 4/5-string presets (`standard`, `drop-d`, `5-string`), locked-TAB or Viterbi solver, `notation` / `tab` / `both` export |
 | **Violin** | 4-string Viterbi position and fingering solver |
-| **Viola** | Alto clef normalization + 4-string Viterbi position and fingering solver (`C3–A4`) |
+| **Viola** | Alto clef normalization + 4-string Viterbi position and fingering solver (open strings `C3–A4`) |
 | **Cello** | Preserves Bass/Tenor/Treble clefs + 4-string closed, extended, and thumb (`T`) fingering solver |
 
 ## Output Preview

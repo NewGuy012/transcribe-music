@@ -26,7 +26,7 @@ src/transcribe_music/
 ├── cli.py                   # Stdlib argparse CLI (`transcribe-music` entrypoint)
 ├── models.py                # Immutable enums, InstrumentSpec table, Config/Result dataclasses
 ├── pipeline.py              # End-to-end orchestration (`convert_music`)
-├── score_utils.py           # Shared music21 stream, tuning/key/slicing, and MuseScore helpers
+├── score_utils.py           # Shared music21 stream, tuning/key/slicing, subprocess, and MuseScore helpers
 ├── ingest/                  # Input parsing, catalog search, and security boundaries
 │   ├── _io.py               # Hardened HTTPS/SSRF, bounded ZIP/TAR, safe XML, atomic writes
 │   ├── digital.py           # Unified format router (`load_digital_score`, `inspect_digital_score`)
@@ -112,7 +112,7 @@ flowchart TD
 - **Measure slicing & transposition happen before part isolation**: Slicing (`--measures`) and transposition (`--transpose` / `--key`) mutate `raw_score` first so both the isolated solo `score` and the `harmonic_reference_score` stay harmonized in the same key and measure range.
 - **Two scores coexist during enrichment**: `raw_score` holds all ensemble parts, while `score` holds a deep copy of the isolated target part(s). When `annotate_chords` runs, it reads pitches from `raw_score` across the full ensemble and inserts `<harmony>` (and optional Roman numeral `TextExpression`s) onto `score`.
 - **Non-fatal enrichment fallback**: Chord and fingering enrichment are wrapped so an unexpected musical edge case records a warning on `TranscriptionResult.warnings` instead of aborting MusicXML export.
-- **Content-addressed caching**: `compute_job_hash` hashes `pipeline_version` (currently `"v9"`), the input file's SHA-256 digest, and every `TranscriptionConfig` field relevant to the instrument/source type into a 24-character key. Cached artifacts live under `<cache_dir>/artifacts/<job_hash>/` and are indexed in `<cache_dir>/catalog.sqlite`.
+- **Content-addressed caching**: `compute_job_hash` hashes `pipeline_version` (currently `"v10"`), the input file's SHA-256 digest, and every `TranscriptionConfig` field relevant to the instrument/source type into a 24-character key. Cached artifacts live under `<cache_dir>/artifacts/<job_hash>/` and are indexed in `<cache_dir>/catalog.sqlite`.
 
 ---
 
@@ -150,7 +150,7 @@ flowchart LR
 ### 4.3 Security & I/O Layer (`ingest/_io.py`)
 
 Because `transcribe-music` downloads remote scores/archives and parses untrusted XML/ZIP/TAR inputs, `_io.py` centralizes all defensive I/O:
-- **HTTPS-only SSRF protection**: `validate_https_url` rejects non-HTTPS schemes, credentials, localhost/internal hosts, numeric host obfuscations, and non-public IPs. `_PinnedHTTPSConnection` resolves DNS once, verifies every peer IP is public before opening the socket, and `_SafeHttpsRedirectHandler` re-validates every redirect hop (max `5`) while stripping `Authorization`/`Cookie` headers across origins.
+- **HTTPS-only SSRF protection**: `validate_https_url` rejects non-HTTPS schemes, credentials, localhost/internal hosts, numeric host obfuscations, and non-public/NAT64 IPs. `_PinnedHTTPSConnection` resolves DNS once, verifies every peer IP is public before opening the socket, and `_SafeHttpsRedirectHandler` re-validates every redirect hop (max `5`) while stripping `Authorization`/`Cookie` headers across origins.
 - **Bounded archives & XML**: `check_zip_safety`, `read_bounded_zip_member`, and `read_bounded_tar_member` enforce `MAX_MEMBER_BYTES` (`50 MiB`), max `1,000` ZIP entries, symlink rejection, path-traversal validation (`safe_resolve_member_path`), and Expat XML parsing (`parse_safe_xml`) that rejects entity declarations (and optional DTDs).
 - **Atomic writes**: `atomic_write_path` and `atomic_sqlite` write to a closed same-directory temporary file before replacing the target with `os.replace()`.
 
@@ -163,7 +163,7 @@ Because `transcribe-music` downloads remote scores/archives and parses untrusted
   - **Cello**: Automatically inserts Bass/Tenor clef changes at measure boundaries for sounding-pitch inputs (`_apply_cello_auto_clefs`).
   - **Range check (`check_and_fit_range`)**: Warns when notes exceed `playable_midi_bounds()`, and with `--fit-range` shifts the whole part by `+/-1` or `+/-2` octaves to minimize out-of-range notes.
 - **`omr_pdf.py`**:
-  - `resolve_omr_backend` prefers native `Audiveris` CLI when available, otherwise renders PDF pages to RGB PNGs (150–600 DPI via `pypdfium2`) and executes batched `homr` (`homr[cpu]==0.7.1` via local `homr` or `uvx`).
+  - `resolve_omr_backend` prefers native `Audiveris` CLI when available, otherwise renders PDF pages (bounded at `50 MiB` and `200` pages) to RGB PNGs (150–600 DPI via `pypdfium2`) and executes batched `homr` (`homr[cpu]==0.7.1` via local `homr` or `uvx`).
   - `stitch_musicxml_pages` merges multi-page MusicXML outputs into sequential measures and drops redundant OMR-recognized TAB staves when paired notation exists for guitar/bass.
 
 ### 4.5 Enrichment Solvers (`enrich/`)
@@ -203,10 +203,10 @@ flowchart LR
    - Writes via `music21` (with a safe articulation-stripping retry if exotic tags fail export), then modifies the serialized XML tree directly:
      - `_redistribute_chord_technical_tags`: Moves `<string>` and `<fret>` tags from the head `<note>` of a chord 1-to-1 onto each chord tone's `<note>` element.
      - `_normalize_power_chord_harmonies`: Converts `music21`'s `<kind>none</kind><degree>5</degree>` into `<kind text="5">power</kind>`.
-     - `_apply_guitar_staff_layout`: Emits `<staff-details>` (`staff-lines`, `<staff-tuning>`, `<capo>`) and, for `GuitarStaffMode.BOTH`, duplicates each measure's timeline via `<backup>` into Staff 1 (written `8vb` notation, no string/fret tags) + Staff 2 (sounding TAB, no fingerings/stems/beams).
+     - `_apply_guitar_staff_layout`: Emits `<staff-details>` (`<staff-tuning>`, `<capo>`, and `<staff-lines>` on TAB staves) and, for `GuitarStaffMode.BOTH`, duplicates each measure's timeline via `<backup>` into Staff 1 (written `8vb` notation, no string/fret tags) + Staff 2 (sounding TAB, no fingerings/stems/beams).
      - `_apply_multivoice_fingering_placement`: Sets `placement="above"` on Voice 1 and `"below"` on Voice 2+ in multi-voice Staff 1 measures.
 3. **Validation & atomic packaging**:
-   - Verifies non-empty `<measure>`s, `<duration>` on all non-grace `<note>`s, absence of duplicate whole-measure rests per staff, and no time-signature division overflows (`_validate_part_measures`).
+   - Verifies non-empty `<measure>`s, `<duration>` on all non-grace `<note>`s, absence of duplicate whole-measure rests per `(staff, voice)`, and no time-signature division overflows (`_validate_part_measures`).
    - Packages `.mxl` ZIP containers (`META-INF/container.xml` + `score.musicxml`), writes atomically, and optionally invokes MuseScore Studio CLI (`--render pdf|png|svg|mp3|wav`).
 
 ---
