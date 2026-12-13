@@ -11,6 +11,7 @@ import zipfile
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
+from typing import TypeGuard
 
 import music21
 
@@ -61,12 +62,12 @@ _UNEXPORTABLE_DURATION_TYPES = frozenset({"inexpressible", "zero", "2048th", "du
 def _is_unexportable_element(el: object) -> bool:
     return (
         _is_playable_or_rest(el)
-        and not el.duration.isGrace  # type: ignore[attr-defined]
-        and el.duration.type in _UNEXPORTABLE_DURATION_TYPES  # type: ignore[attr-defined]
+        and not el.duration.isGrace
+        and el.duration.type in _UNEXPORTABLE_DURATION_TYPES
     )
 
 
-def _is_playable_or_rest(el: object) -> bool:
+def _is_playable_or_rest(el: object) -> TypeGuard[music21.note.GeneralNote]:
     return isinstance(el, music21.note.Rest) or is_playable_note(el)
 
 
@@ -1007,7 +1008,6 @@ def _write_mxl_zip(xml_path: Path, dest_zip: Path) -> None:
 def write_mxl_from_musicxml(xml_path: Path, mxl_path: Path) -> Path:
     """Package an uncompressed .musicxml file into a compressed .mxl archive atomically."""
     mxl_path = Path(mxl_path)
-    mxl_path.parent.mkdir(parents=True, exist_ok=True)
     with atomic_write_path(mxl_path) as tmp_mxl:
         _write_mxl_zip(Path(xml_path), tmp_mxl)
     return mxl_path
@@ -1057,7 +1057,6 @@ def export_musicxml(
     """Normalize, serialize, and validate a MusicXML (.musicxml or .mxl) score atomically."""
     warnings: list[str] = []
     output_path = Path(output_path)
-    output_path.parent.mkdir(parents=True, exist_ok=True)
 
     guitar_meta: GuitarTrackMeta | None = (
         resolve_fretted_meta(score.parts[0] if list(score.parts) else None, instrument)

@@ -11,7 +11,7 @@ from conftest import make_notes, make_part_score, make_progression_score
 
 from transcribe_music.cli import main
 from transcribe_music.enrich.chords import annotate_chords
-from transcribe_music.enrich.fingering import apply_fingering, apply_fingering_with_meta
+from transcribe_music.enrich.fingering import apply_fingering_with_meta
 from transcribe_music.export.musicxml import export_musicxml
 from transcribe_music.models import ChordWindowMode, GuitarStaffMode, Instrument
 from transcribe_music.score_utils import (
@@ -214,7 +214,7 @@ def test_piano_fingering_notes_and_chords(tmp_path: Path) -> None:
     lh_m5.append(music21.chord.Chord(["C3", "G3"], quarterLength=4.0))
     score.parts[1].append(lh_m5)
 
-    apply_fingering(score, Instrument.PIANO)
+    apply_fingering_with_meta(score, Instrument.PIANO)
     out_xml = tmp_path / "piano.musicxml"
     metrics, warnings = export_musicxml(score, out_xml, Instrument.PIANO)
     assert not warnings
@@ -234,7 +234,7 @@ def test_piano_fingering_notes_and_chords(tmp_path: Path) -> None:
         lh.makeMeasures(inPlace=True)
         s_lh.insert(0, rh)
         s_lh.insert(0, lh)
-        apply_fingering(s_lh, Instrument.PIANO)
+        apply_fingering_with_meta(s_lh, Instrument.PIANO)
         return [
             [
                 int(a.fingerNumber)
@@ -281,7 +281,7 @@ def test_guitar_fingering_tab_locked_tuning_and_chords(tmp_path: Path) -> None:
     p.makeMeasures(inPlace=True)
     s.insert(0, p)
 
-    apply_fingering(s, Instrument.GUITAR)
+    apply_fingering_with_meta(s, Instrument.GUITAR)
     out_xml = tmp_path / "guitar.musicxml"
     metrics, warnings = export_musicxml(s, out_xml, Instrument.GUITAR)
     assert not warnings
@@ -294,13 +294,13 @@ def test_guitar_fingering_tab_locked_tuning_and_chords(tmp_path: Path) -> None:
 
     # Sounding-pitch Part without clef must not shift down -12
     raw_s = make_part_score(music21.note.Note("E2", quarterLength=4.0))
-    apply_fingering(raw_s, Instrument.GUITAR)
+    apply_fingering_with_meta(raw_s, Instrument.GUITAR)
     assert extract_tab_tags(next(raw_s.recurse().notes)) == ([6], [0])
 
     n_pres = music21.note.Note("E3", quarterLength=4.0)
     n_pres.articulations.append(music21.articulations.Fingering("4"))
     s_pres = make_part_score(n_pres, measured=True)
-    apply_fingering(s_pres, Instrument.GUITAR, preserve_existing=True)
+    apply_fingering_with_meta(s_pres, Instrument.GUITAR, preserve_existing=True)
     assert [a.fingerNumber for a in next(s_pres.recurse().notes).articulations] == ["4"]
 
     # Locked TAB preserves authored positions while recompute moves to open/2nd fret
@@ -315,10 +315,10 @@ def test_guitar_fingering_tab_locked_tuning_and_chords(tmp_path: Path) -> None:
     s_locked.parts[0].atSoundingPitch = False
 
     s_recomputed = copy.deepcopy(s_locked)
-    apply_fingering(s_locked, Instrument.GUITAR, preserve_existing_tab=True)
+    apply_fingering_with_meta(s_locked, Instrument.GUITAR, preserve_existing_tab=True)
     assert [extract_tab_tags(n) for n in s_locked.parts[0].recurse().notes] == [([6], [5]), ([6], [7])]
 
-    apply_fingering(s_recomputed, Instrument.GUITAR, preserve_existing_tab=False)
+    apply_fingering_with_meta(s_recomputed, Instrument.GUITAR, preserve_existing_tab=False)
     assert [extract_tab_tags(n)[0][0] for n in s_recomputed.parts[0].recurse().notes] == [5, 5]
 
     # Drop-D + 24th fret E6 (= written E7)
@@ -327,7 +327,7 @@ def test_guitar_fingering_tab_locked_tuning_and_chords(tmp_path: Path) -> None:
     )
     s_drop.parts[0].atSoundingPitch = False
     set_guitar_track_meta(s_drop.parts[0], GuitarTrackMeta(open_string_midi=(64, 59, 55, 50, 45, 38)))
-    apply_fingering(s_drop, Instrument.GUITAR, preserve_existing_tab=False)
+    apply_fingering_with_meta(s_drop, Instrument.GUITAR, preserve_existing_tab=False)
     assert [extract_tab_tags(n) for n in s_drop.parts[0].recurse().notes] == [([6], [0]), ([1], [24])]
 
     # Power/sus/add9 chords + standard triads
@@ -398,7 +398,7 @@ def test_guitar_fingering_tab_locked_tuning_and_chords(tmp_path: Path) -> None:
     p_engr.append(m_engr)
     s_engr.insert(0, p_engr)
 
-    apply_fingering(s_engr, Instrument.GUITAR, preserve_existing_tab=True)
+    apply_fingering_with_meta(s_engr, Instrument.GUITAR, preserve_existing_tab=True)
     engr_xml = tmp_path / "guitar_engraving.musicxml"
     _, engr_warnings = export_musicxml(
         s_engr, engr_xml, Instrument.GUITAR, guitar_staff=GuitarStaffMode.BOTH
@@ -446,7 +446,7 @@ def test_violin_and_cello_fingering_including_thumb_position(tmp_path: Path) -> 
         music21.chord.Chord(["G3", "D4"], quarterLength=2.0),
         measured=True,
     )
-    apply_fingering(s_vln, Instrument.VIOLIN)
+    apply_fingering_with_meta(s_vln, Instrument.VIOLIN)
     m_vln, w_vln = export_musicxml(s_vln, tmp_path / "violin.musicxml", Instrument.VIOLIN)
     assert not w_vln and m_vln.fingering_count == 8
 
@@ -454,7 +454,7 @@ def test_violin_and_cello_fingering_including_thumb_position(tmp_path: Path) -> 
         *make_notes(("C2", "D2", "E2", "F2", "D4", "E4", "F#4", "A4")),
         measured=True,
     )
-    apply_fingering(s_cel, Instrument.CELLO)
+    apply_fingering_with_meta(s_cel, Instrument.CELLO)
     cel_xml = tmp_path / "cello.musicxml"
     m_cel, w_cel = export_musicxml(s_cel, cel_xml, Instrument.CELLO)
     assert not w_cel and m_cel.fingering_count == 8
@@ -470,7 +470,7 @@ def test_viola_bass_and_auto_capo_fingering() -> None:
         clef=music21.clef.AltoClef(),
         measured=True,
     )
-    apply_fingering(s_vla, Instrument.VIOLA)
+    apply_fingering_with_meta(s_vla, Instrument.VIOLA)
     vla_tags = [extract_tab_tags(n)[0] for n in s_vla.parts[0].recurse().notes]
     assert vla_tags[0] == [4] and vla_tags[-1] == [1]
 
@@ -481,7 +481,7 @@ def test_viola_bass_and_auto_capo_fingering() -> None:
         measured=True,
     )
     s_bass.parts[0].atSoundingPitch = False
-    apply_fingering(s_bass, Instrument.BASS)
+    apply_fingering_with_meta(s_bass, Instrument.BASS)
     assert [extract_tab_tags(n) for n in s_bass.parts[0].recurse().notes] == [
         ([4], [0]),
         ([3], [0]),

@@ -12,6 +12,7 @@ import time
 import urllib.error
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -200,10 +201,8 @@ def _load_or_fetch_index(
             logger.debug("Using stale search index %s after fetch error: %s", name, exc)
             return stale_records
         raise
-    try:
+    with suppress(OSError):
         atomic_write_text(cache_path, json.dumps(records))
-    except OSError:
-        pass
     return records
 
 
@@ -537,19 +536,22 @@ def search_digital_scores(
     q_tokens = q_norm.split()
     guitar_intent = _is_guitar_intent(q_tokens, instrument)
 
-    def _safe_index(name: str, fetcher: Callable[[], list[dict[str, Any]]]) -> list[dict[str, Any]]:
-        try:
-            return _load_or_fetch_index(cache_dir, name, fetcher, allow_network=include_remote)
-        except (urllib.error.URLError, ValueError, OSError, RuntimeError) as exc:
-            logger.debug("Skipping search index %s: %s", name, exc)
-            return []
-
     tasks: list[Callable[[], list[dict[str, Any]]]] = [
-        lambda: _safe_index("openscore_orchestra", _fetch_openscore_orchestra_index),
-        lambda: _safe_index("openscore_lieder", _fetch_openscore_lieder_index),
-        lambda: _safe_index("openscore_stringquartets", _fetch_openscore_sq_index),
-        lambda: _safe_index("when_in_rome", _fetch_when_in_rome_index),
-        lambda: _safe_index("gp_classical_guitar", _fetch_gp_classical_guitar_index),
+        lambda: _load_or_fetch_index(
+            cache_dir, "openscore_orchestra", _fetch_openscore_orchestra_index, allow_network=include_remote
+        ),
+        lambda: _load_or_fetch_index(
+            cache_dir, "openscore_lieder", _fetch_openscore_lieder_index, allow_network=include_remote
+        ),
+        lambda: _load_or_fetch_index(
+            cache_dir, "openscore_stringquartets", _fetch_openscore_sq_index, allow_network=include_remote
+        ),
+        lambda: _load_or_fetch_index(
+            cache_dir, "when_in_rome", _fetch_when_in_rome_index, allow_network=include_remote
+        ),
+        lambda: _load_or_fetch_index(
+            cache_dir, "gp_classical_guitar", _fetch_gp_classical_guitar_index, allow_network=include_remote
+        ),
     ]
     if include_local:
         tasks.append(lambda: _search_music21_corpus(clean_query))
@@ -575,7 +577,7 @@ def search_digital_scores(
     def _run_task(fn: Callable[[], list[dict[str, Any]]]) -> list[dict[str, Any]]:
         try:
             return fn()
-        except Exception as exc:  # noqa: BLE001 — isolate failing search backend
+        except Exception as exc:  # isolate failing search backend
             logger.debug("Search backend failed safely: %s", exc)
             return []
 

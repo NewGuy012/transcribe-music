@@ -310,11 +310,6 @@ def resolve_catalog_dir(cache_dir: Path, kind: str, config_key: str) -> Path:
     return default_dir
 
 
-def save_catalog_dir(cache_dir: Path, kind: str, config_key: str, target_dir: Path) -> None:
-    cfg_path = Path(cache_dir) / kind / "config.json"
-    atomic_write_text(cfg_path, json.dumps({config_key: str(target_dir.resolve())}))
-
-
 def prepare_catalog_dir(
     cache_dir: Path,
     kind: str,
@@ -325,7 +320,8 @@ def prepare_catalog_dir(
     target_dir = Path(custom_dir) if custom_dir is not None else (Path(cache_dir) / kind)
     target_dir.mkdir(parents=True, exist_ok=True)
     if custom_dir is not None:
-        save_catalog_dir(cache_dir, kind, config_key, target_dir)
+        cfg_path = Path(cache_dir) / kind / "config.json"
+        atomic_write_text(cfg_path, json.dumps({config_key: str(target_dir.resolve())}))
     return target_dir
 
 

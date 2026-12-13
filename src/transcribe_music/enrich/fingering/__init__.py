@@ -44,21 +44,3 @@ def apply_fingering_with_meta(
     if instrument in BOWED_STRING_INSTRUMENTS:
         return annotate_bowed_string_fingering(score, instrument), None
     return score, None
-
-
-def apply_fingering(
-    score: music21.stream.Score,
-    instrument: Instrument,
-    *,
-    preserve_existing: bool = False,
-    preserve_existing_tab: bool = True,
-    capo_override: int | Literal["auto"] | None = None,
-) -> music21.stream.Score:
-    """Dispatch deterministic ergonomic fingering enrichment by target instrument."""
-    return apply_fingering_with_meta(
-        score,
-        instrument,
-        preserve_existing=preserve_existing,
-        preserve_existing_tab=preserve_existing_tab,
-        capo_override=capo_override,
-    )[0]

@@ -74,7 +74,7 @@ def _refine_initial_key_mode(
 
     try:
         analyzed = reference_score.analyze("key")
-    except Exception:  # noqa: BLE001 — non-fatal heuristic
+    except Exception:  # non-fatal heuristic
         return
     if (
         not isinstance(analyzed, music21.key.Key)
@@ -233,7 +233,7 @@ def _produce_enrich_and_export(
                 roman_numerals=cfg.roman_numerals,
                 window_mode=cfg.chord_window_mode,
             )
-        except Exception as exc:  # noqa: BLE001 — non-fatal fallback
+        except Exception as exc:  # non-fatal fallback
             warnings.append(f"Chord enrichment skipped safely: {exc}")
 
     if cfg.enrich_fingering:
@@ -252,7 +252,7 @@ def _produce_enrich_and_export(
             )
             if capo_from_solver is not None:
                 selected_capo = capo_from_solver
-        except Exception as exc:  # noqa: BLE001 — non-fatal fallback
+        except Exception as exc:  # non-fatal fallback
             warnings.append(f"Fingering enrichment skipped safely: {exc}")
 
     _refine_initial_key_mode(score, raw_score, is_midi=(backend == "midi"))
