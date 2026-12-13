@@ -125,6 +125,7 @@ def test_end_to_end_guitar_staff_modes_and_cli(
     root_not = ET.parse(res_not.musicxml_path).getroot()
     assert [s.text for s in root_not.findall(".//technical/string")] == ["6", "6", "6", "6"]
     assert [f.text for f in root_not.findall(".//technical/fret")] == ["0", "3", "5", "7"]
+    assert root_not.find(".//attributes/staff-details/staff-lines") is None
     assert root_not.findtext(".//staff-details/capo") == "2"
     assert root_not.findtext(".//staff-details/staff-tuning[@line='1']/tuning-step") == "D"
 
@@ -261,6 +262,27 @@ def test_end_to_end_viola_bass_mxl_transpose_and_pipeline_features(
     )
     assert res_gtr.selected_capo is not None
     assert ET.parse(gtr_out).findtext(".//staff-details/staff-tuning[@line='1']/tuning-step") == "D"
+
+    # Enharmonic --key Db on C# major score respells signature and pitches to flats
+    cs_xml = tmp_path / "csharp.musicxml"
+    p_cs = make_part_score(
+        *make_notes(("C#4", "E#4", "G#4", "C#5")),
+        key_fifths=7,
+        time_sig="4/4",
+        clef=music21.clef.TrebleClef(),
+        measured=True,
+    )
+    p_cs.write("musicxml", fp=str(cs_xml))
+    db_out = tmp_path / "db_respell.musicxml"
+    convert_music(
+        cs_xml,
+        Instrument.VIOLIN,
+        output_path=db_out,
+        config=TranscriptionConfig(instrument=Instrument.VIOLIN, target_key="Db", use_cache=False),
+    )
+    db_root = ET.parse(db_out).getroot()
+    assert db_root.findtext(".//measure[1]/attributes/key/fifths") == "-5"
+    assert [n.findtext("pitch/step") for n in db_root.findall(".//note")] == ["D", "F", "A", "D"]
 
 
 def test_cli_v030_flags_json_and_staff_mode(

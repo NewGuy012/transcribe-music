@@ -125,6 +125,22 @@ def test_chords_key_enharmonics_slash_inversions_window_and_roman_numerals(tmp_p
     assert len(list(s_beat.recurse().getElementsByClass(music21.harmony.ChordSymbol))) == 2
     assert len(list(s_bar.recurse().getElementsByClass(music21.harmony.ChordSymbol))) == 1
 
+    # Mid-piece minor modulation preserves mode for Roman numeral labeling
+    s_mod = make_part_score(measured=False)
+    m_c = music21.stream.Measure(number=1)
+    m_c.insert(0.0, music21.key.Key("C", "major"))
+    m_c.insert(0.0, music21.meter.TimeSignature("4/4"))
+    m_c.append(music21.chord.Chord(["C3", "E4", "G4"], quarterLength=4.0))
+    m_gm = music21.stream.Measure(number=2)
+    m_gm.insert(0.0, music21.key.Key("G", "minor"))
+    m_gm.append(music21.chord.Chord(["G2", "B-3", "D4"], quarterLength=4.0))
+    s_mod.parts[0].append([m_c, m_gm])
+    annotate_chords(s_mod, window_beats=4.0, roman_numerals=True)
+    assert [
+        [e.content for e in m.getElementsByClass(music21.expressions.TextExpression)]
+        for m in s_mod.parts[0].getElementsByClass(music21.stream.Measure)
+    ] == [["I"], ["i"]]
+
 
 def test_meter_aligned_chord_windows_and_extended_qualities(tmp_path: Path) -> None:
     # Pickup 1-beat G4 in 4/4, then bar 2 C major (4 beats), bar 3 Am (4 beats) -> pickup must not drift

@@ -180,6 +180,14 @@ def test_offline_music21_corpus_and_github_tree_parsers(
         "https://raw.githubusercontent.com/otnemrasordep/gp-classical-guitar/master/"
     )
 
+    monkeypatch.setattr(
+        search_mod,
+        "http_get_text",
+        lambda *_a, **_kw: "id\tpath\tname\n1\tBach/Op1\tClean\n2\t../../evil\tTraversal\n",
+    )
+    sq_rows = search_mod._fetch_openscore_sq_index()
+    assert [r["title"] for r in sq_rows] == ["Clean"]
+
 
 def test_cli_search_and_http_redirect_security_guards(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
@@ -226,28 +234,50 @@ def test_cli_search_and_http_redirect_security_guards(
         "http://example.com/score.mxl",
         "https://user:pass@example.com/score.mxl",
         "https://localhost/score.mxl",
+        "https://localhost./score.mxl",
+        "https://foo.localhost./score.mxl",
         "https://127.0.0.1/score.mxl",
         "https://169.254.169.254/latest/meta-data",
         "https://224.0.0.1/score.mxl",
         "https://2130706433/score.mxl",
         "https://[::1]/score.mxl",
+        "https://[64:ff9b::127.0.0.1]/score.mxl",
+        "https://[::127.0.0.1]/score.mxl",
         "https://example.com/score.mxl\n",
     ):
-        with pytest.raises(ValueError, match="permitted|Only HTTPS"):
+        with pytest.raises(ValueError, match=r"permitted|Only HTTPS"):
             io_mod.validate_https_url(bad_url)
 
-    # DNS-to-private-IP SSRF guard in _PinnedHTTPSConnection
-    with monkeypatch.context() as mp:
-        mp.setattr(socket, "getaddrinfo", lambda *_a, **_kw: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 443))])
-        with pytest.raises(ValueError, match="Non-public IP"):
-            io_mod._PinnedHTTPSConnection("evil-rebind.example", 443).connect()
+    # DNS-to-private-IP (including NAT64) SSRF guard in _PinnedHTTPSConnection
+    for rebind_ip in ("127.0.0.1", "64:ff9b::127.0.0.1"):
+        with monkeypatch.context() as mp:
+            mp.setattr(
+                socket,
+                "getaddrinfo",
+                lambda *_a, _ip=rebind_ip, **_kw: [(socket.AF_INET6 if ":" in _ip else socket.AF_INET, socket.SOCK_STREAM, 6, "", (_ip, 443))],
+            )
+            with pytest.raises(ValueError, match="Non-public IP"):
+                io_mod._PinnedHTTPSConnection("evil-rebind.example", 443).connect()
 
     valid = replace(insecure, download_url="https://example.com/score.mxl")
+    closed_flags: list[bool] = []
+
+    class _TrackedResp(io.BytesIO):
+        headers: dict[str, str] = {}
+
+        def geturl(self) -> str:
+            return "http://downgraded.example.com/score.mxl"
+
+        def close(self) -> None:
+            closed_flags.append(True)
+            super().close()
+
     monkeypatch.setattr(
-        urllib.request, "build_opener", _fake_opener(b"PK", "http://downgraded.example.com/score.mxl")
+        urllib.request, "build_opener", lambda *_h: SimpleNamespace(open=lambda *_a, **_kw: _TrackedResp(b"PK"))
     )
     with pytest.raises(ValueError, match="Only HTTPS"):
         download_score_result(valid, download_dir=tmp_path)
+    assert closed_flags == [True]
 
     handler = io_mod._SafeHttpsRedirectHandler()
     auth_req = urllib.request.Request(
@@ -389,7 +419,7 @@ def test_guitar_search_and_dadagp_sqlite_catalog(
     (gp_dir / "bundle.tar.gz").write_bytes(tar_buf.getvalue())
 
     with zipfile.ZipFile(gp_dir / "pack.zip", "w") as zf:
-        zf.writestr("Bach/Bourree_in_E_minor.tab", "e|---0---|\n")
+        zf.writestr("././Bach/Bourree_in_E_minor.tab", "e|---0---|\n")
         sym_zi = zipfile.ZipInfo("Bach/evil_link.tab")
         sym_zi.external_attr = 0o120777 << 16
         zf.writestr(sym_zi, "/etc/passwd")
@@ -422,7 +452,7 @@ def test_guitar_search_and_dadagp_sqlite_catalog(
         mp.setattr(
             gp_mod,
             "http_get_json",
-            lambda url, **_kw: {
+            lambda _url, **_kw: {
                 "files": [{"key": "tabs.zip", "links": {"self": "https://cdn.other.example/tabs.zip"}}]
             },
         )

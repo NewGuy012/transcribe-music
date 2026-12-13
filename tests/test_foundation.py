@@ -38,6 +38,7 @@ from transcribe_music.score_utils import (
 )
 from transcribe_music.storage import open_sqlite
 from transcribe_music.storage.catalog import CatalogStore, compute_job_hash
+from transcribe_music.transcribe import omr_pdf as omr_mod
 from transcribe_music.transcribe.omr_pdf import render_pdf_pages
 
 
@@ -107,6 +108,15 @@ def test_pdf_rasterization_and_missing_extra_hint(
     pages = render_pdf_pages(pdf_path, tmp_path / "pages", dpi=150)
     assert len(pages) == 2 and all(p.exists() and p.suffix == ".png" for p in pages)
 
+    with monkeypatch.context() as mp:
+        mp.setattr(omr_mod, "_MAX_PDF_PAGES", 1)
+        with pytest.raises(ValueError, match="page OMR safety limit"):
+            render_pdf_pages(pdf_path, tmp_path / "pages_lim", dpi=150)
+    with monkeypatch.context() as mp:
+        mp.setattr(omr_mod, "MAX_MEMBER_BYTES", 10)
+        with pytest.raises(ValueError, match="safety limit"):
+            render_pdf_pages(pdf_path, tmp_path / "pages_sz", dpi=150)
+
     real_import = builtins.__import__
 
     def _block_pypdfium2(name: str, *args: object, **kwargs: object) -> object:
@@ -174,6 +184,17 @@ def test_export_repairs_durations_and_supports_multivoice(tmp_path: Path) -> Non
     mv_metrics, mv_warnings = export_musicxml(mv_score, tmp_path / "multivoice.musicxml", Instrument.PIANO)
     assert not mv_warnings
     assert mv_metrics.note_count == 3
+
+    mv_rest_score = make_part_score(measured=False)
+    mv_rest_m = music21.stream.Measure(number=1)
+    mv_rest_m.insert(0, music21.meter.TimeSignature("4/4"))
+    for vid in ("1", "2"):
+        v = music21.stream.Voice(id=vid)
+        v.insert(0.0, music21.note.Rest(quarterLength=4.0))
+        mv_rest_m.insert(0, v)
+    mv_rest_score.parts[0].append(mv_rest_m)
+    mv_rest_metrics, _ = export_musicxml(mv_rest_score, tmp_path / "mv_rest.musicxml", Instrument.GUITAR)
+    assert mv_rest_metrics.measure_count == 1 and mv_rest_metrics.note_count == 0
 
 
 @pytest.mark.parametrize(

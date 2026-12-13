@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import builtins
 import copy
+import subprocess
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
@@ -27,7 +28,7 @@ from transcribe_music.export.musicxml import export_musicxml
 from transcribe_music.ingest import _io as io_mod
 from transcribe_music.ingest import digital as digital_mod
 from transcribe_music.ingest.digital import inspect_digital_score, load_digital_score
-from transcribe_music.models import Instrument, OmrBackend, TranscriptionConfig
+from transcribe_music.models import Instrument, OmrBackend, PartInfo, TranscriptionConfig
 from transcribe_music.pipeline import convert_music
 from transcribe_music.score_utils import (
     extract_tab_tags,
@@ -37,7 +38,12 @@ from transcribe_music.score_utils import (
     slice_score_measures,
 )
 from transcribe_music.transcribe.omr_pdf import run_pdf_omr
-from transcribe_music.transcribe.part_selector import check_and_fit_range, select_and_adapt_parts
+from transcribe_music.transcribe.part_selector import (
+    _score_part_for_instrument,
+    _split_single_part_piano,
+    check_and_fit_range,
+    select_and_adapt_parts,
+)
 
 
 def test_digital_formats_bridges_and_errors(
@@ -141,6 +147,10 @@ def test_digital_formats_bridges_and_errors(
         zf.writestr("score.xml", xxe_payload)
     with pytest.raises(ValueError, match="Unsafe XML entity"):
         load_digital_score(xxe_mxl)
+    nonzip_xxe_mxl = tmp_path / "nonzip_xxe.mxl"
+    nonzip_xxe_mxl.write_text(xxe_payload, encoding="utf-8")
+    with pytest.raises(ValueError, match="Unsafe XML entity"):
+        load_digital_score(nonzip_xxe_mxl)
 
     with monkeypatch.context() as mp:
         mp.setattr(digital_mod, "MAX_MEMBER_BYTES", 500)
@@ -185,6 +195,13 @@ def test_digital_formats_bridges_and_errors(
         ),
     )
     assert load_digital_score(ly_path).backend == "python_ly"
+
+    def _timeout_run(*_a: object, **_kw: object) -> object:
+        raise subprocess.TimeoutExpired(cmd=["ly"], timeout=120)
+
+    monkeypatch.setattr("subprocess.run", _timeout_run)
+    with pytest.raises(RuntimeError, match="timed out"):
+        load_digital_score(ly_path)
 
     real_import = builtins.__import__
 
@@ -276,6 +293,35 @@ def test_part_selection_piano_midi_split_and_guitar_adaptation(tmp_path: Path) -
     assert "Electric Bass" in select_and_adapt_parts(band_s, Instrument.BASS, is_sounding_pitch_source=True).selected_part
     assert "Solo Viola" in select_and_adapt_parts(band_s, Instrument.VIOLA, is_sounding_pitch_source=True).selected_part
 
+    # Word-boundary & false-positive checks prevent cross-instrument mismatches
+    for p_name, inst_target in (
+        ("Rhythm Guitar", Instrument.PIANO),
+        ("Violoncello", Instrument.VIOLIN),
+        ("Vla.", Instrument.VIOLIN),
+        ("Electric Bass", Instrument.GUITAR),
+        ("Alto Saxophone", Instrument.VIOLA),
+    ):
+        _, exact = _score_part_for_instrument(
+            PartInfo(1, "P1", p_name, p_name, None, None, 1, 8, 48, 67),
+            inst_target,
+            is_sounding_pitch_source=False,
+        )
+        assert not exact
+
+    # Single-part piano split preserves pickup duration and grace notes without merging into chords
+    p_grace = music21.stream.Part()
+    m_pu = music21.stream.Measure(number=0)
+    m_pu.insert(0.0, music21.meter.TimeSignature("4/4"))
+    m_pu.append(music21.note.Note("G4", quarterLength=1.0))
+    m_gr = music21.stream.Measure(number=1)
+    m_gr.insert(0.0, music21.note.Note("B4", quarterLength=0.5).getGrace())
+    m_gr.insert(0.0, music21.note.Note("C5", quarterLength=4.0))
+    p_grace.append([m_pu, m_gr])
+    rh_split, _ = _split_single_part_piano(p_grace)
+    rh_bars = list(rh_split.getElementsByClass(music21.stream.Measure))
+    assert float(rh_bars[0].duration.quarterLength) == 1.0
+    assert [n.duration.isGrace for n in rh_bars[1].notes] == [True, False]
+
 
 def test_tuning_key_measure_slice_and_range_fit() -> None:
     assert format_tuning_label(parse_tuning_spec("drop-d", Instrument.GUITAR)) == "D2-A2-D3-G3-B3-E4"
@@ -284,6 +330,31 @@ def test_tuning_key_measure_slice_and_range_fit() -> None:
     assert parse_tuning_spec("D2 A2 D3 G3 A3 D4", Instrument.GUITAR) == (62, 57, 55, 50, 45, 38)
     assert (parse_key_spec("F#m").tonic.name, parse_key_spec("F#m").mode) == ("F#", "minor")
     assert (parse_key_spec("Bb").tonic.name, parse_key_spec("Bb").mode) == ("B-", "major")
+    with pytest.raises(ValueError, match="accidentals"):
+        parse_key_spec("E#")
+
+    # Slicing measures handles unnumbered (number=0) measures and per-voice dangling ties
+    s_unnum = music21.stream.Score()
+    p_unnum = music21.stream.Part()
+    for pitch in ("C4", "D4", "E4"):
+        m_u = music21.stream.Measure()
+        v1 = music21.stream.Voice(id="1")
+        n1 = music21.note.Note(pitch, quarterLength=4.0)
+        n1.tie = music21.tie.Tie("start")
+        v1.append(n1)
+        v2 = music21.stream.Voice(id="2")
+        n2 = music21.note.Note(pitch, quarterLength=4.0)
+        n2.tie = music21.tie.Tie("stop")
+        v2.append(n2)
+        m_u.insert(0, v1)
+        m_u.insert(0, v2)
+        p_unnum.append(m_u)
+    s_unnum.insert(0, p_unnum)
+    sliced_unnum = slice_score_measures(s_unnum, 1, 2)
+    unnum_bars = list(sliced_unnum.parts[0].getElementsByClass(music21.stream.Measure))
+    assert len(unnum_bars) == 2
+    assert unnum_bars[0].getElementsByClass(music21.stream.Voice)[1].notes[0].tie is None
+    assert unnum_bars[1].getElementsByClass(music21.stream.Voice)[0].notes[0].tie is None
 
     # Slicing measures carries forward active attributes (including from pickup measure 0)
     s_src = make_concerto_score()
