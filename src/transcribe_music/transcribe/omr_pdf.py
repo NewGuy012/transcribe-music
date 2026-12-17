@@ -165,7 +165,7 @@ def _build_homr_command(image_paths: list[Path]) -> list[str]:
             "PDF OMR fallback requires 'homr' or 'uvx' to run homr[cpu] in an isolated environment."
         )
     py_ver = f"{sys.version_info.major}.{sys.version_info.minor}"
-    return [uvx_bin, "--python", py_ver, "--from", "homr[cpu]==0.7.1", "homr", *resolved]
+    return [uvx_bin, "--python", py_ver, "--from", "homr[cpu]==1.0.0", "homr", *resolved]
 
 
 def _run_homr_batch(image_paths: list[Path], work_dir: Path) -> list[Path]:

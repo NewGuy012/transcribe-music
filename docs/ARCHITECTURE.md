@@ -163,7 +163,7 @@ Because `transcribe-music` downloads remote scores/archives and parses untrusted
   - **Cello**: Automatically inserts Bass/Tenor clef changes at measure boundaries for sounding-pitch inputs (`_apply_cello_auto_clefs`).
   - **Range check (`check_and_fit_range`)**: Warns when notes exceed `playable_midi_bounds()`, and with `--fit-range` shifts the whole part by `+/-1` or `+/-2` octaves to minimize out-of-range notes.
 - **`omr_pdf.py`**:
-  - `resolve_omr_backend` prefers native `Audiveris` CLI when available, otherwise renders PDF pages (bounded at `50 MiB` and `200` pages) to RGB PNGs (150–600 DPI via `pypdfium2`) and executes batched `homr` (`homr[cpu]==0.7.1` via local `homr` or `uvx`).
+  - `resolve_omr_backend` prefers native `Audiveris` CLI when available, otherwise renders PDF pages (bounded at `50 MiB` and `200` pages) to RGB PNGs (150–600 DPI via `pypdfium2`) and executes batched `homr` (`homr[cpu]==1.0.0` via local `homr` or `uvx`).
   - `stitch_musicxml_pages` merges multi-page MusicXML outputs into sequential measures and drops redundant OMR-recognized TAB staves when paired notation exists for guitar/bass.
 
 ### 4.5 Enrichment Solvers (`enrich/`)
