@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import io
 import json
 import socket
@@ -37,7 +38,9 @@ from transcribe_music.ingest.gp_catalog import extract_gp_catalog_member
 from transcribe_music.ingest.pdmx import extract_pdmx_member
 
 
-def _rec(title: str, ext: str, source: str, composer: str, filename: str, url: str, **extra: Any) -> dict[str, Any]:
+def _rec(
+    title: str, ext: str, source: str, composer: str, filename: str, url: str, **extra: Any
+) -> dict[str, Any]:
     return {
         "title": title,
         "composer": composer,
@@ -49,7 +52,9 @@ def _rec(title: str, ext: str, source: str, composer: str, filename: str, url: s
     }
 
 
-def _fake_opener(payload: bytes, url: str, headers: dict[str, str] | None = None) -> Callable[..., Any]:
+def _fake_opener(
+    payload: bytes, url: str, headers: dict[str, str] | None = None
+) -> Callable[..., Any]:
     class _FakeResp(io.BytesIO):
         def __init__(self) -> None:
             super().__init__(payload)
@@ -87,12 +92,40 @@ def test_search_ranking_diacritics_resilience_and_format_filters(
         monkeypatch,
         lieder=_boom,
         when_in_rome=lambda: [
-            _rec("Der Erlkönig", ".mxl", "When-in-Rome", "Emilie Mayer", "Der_Erlkonig.mxl", "https://example.com/erlkonig.mxl"),
-            _rec("Moonlight Sonata 1st Movement", ".mxl", "When-in-Rome", "Beethoven", "moonlight_1.mxl", "https://example.com/moonlight_1.mxl"),
-            _rec("Moonlight Sonata 3rd Movement", ".mxl", "When-in-Rome", "Beethoven", "moonlight_3.mxl", "https://example.com/moonlight_3.mxl"),
+            _rec(
+                "Der Erlkönig",
+                ".mxl",
+                "When-in-Rome",
+                "Emilie Mayer",
+                "Der_Erlkonig.mxl",
+                "https://example.com/erlkonig.mxl",
+            ),
+            _rec(
+                "Moonlight Sonata 1st Movement",
+                ".mxl",
+                "When-in-Rome",
+                "Beethoven",
+                "moonlight_1.mxl",
+                "https://example.com/moonlight_1.mxl",
+            ),
+            _rec(
+                "Moonlight Sonata 3rd Movement",
+                ".mxl",
+                "When-in-Rome",
+                "Beethoven",
+                "moonlight_3.mxl",
+                "https://example.com/moonlight_3.mxl",
+            ),
         ],
         orchestra=lambda: [
-            _rec("Moonlight Sonata", ext, "OpenScore Orchestra", "Beethoven", f"moonlight{ext}", f"https://example.com/moonlight{ext}")
+            _rec(
+                "Moonlight Sonata",
+                ext,
+                "OpenScore Orchestra",
+                "Beethoven",
+                f"moonlight{ext}",
+                f"https://example.com/moonlight{ext}",
+            )
             for ext in (".krn", ".mid", ".gp5", ".mscz", ".musicxml")
         ],
     )
@@ -104,16 +137,25 @@ def test_search_ranking_diacritics_resilience_and_format_filters(
     assert all(r.format_ext in {".musicxml", ".mxl"} for r in results[:3])
 
     mxl_only = search_digital_scores(
-        "Moonlight Sonata", limit=5, musicxml_only=True, include_local=False, cache_dir=tmp_path / "cache"
+        "Moonlight Sonata",
+        limit=5,
+        musicxml_only=True,
+        include_local=False,
+        cache_dir=tmp_path / "cache",
     )
     assert [r.format_ext for r in mxl_only] == [".musicxml", ".mxl", ".mxl"]
 
     krn_only = search_digital_scores(
-        "Moonlight Sonata", formats=["krn", "mid"], include_local=False, cache_dir=tmp_path / "cache"
+        "Moonlight Sonata",
+        formats=["krn", "mid"],
+        include_local=False,
+        cache_dir=tmp_path / "cache",
     )
     assert {r.format_ext for r in krn_only} == {".krn", ".mid"}
 
-    diacritics = search_digital_scores("Erlkonig", include_local=False, cache_dir=tmp_path / "cache")
+    diacritics = search_digital_scores(
+        "Erlkonig", include_local=False, cache_dir=tmp_path / "cache"
+    )
     assert len(diacritics) == 1 and diacritics[0].title == "Der Erlkönig"
 
     # Stale index cache survives transient network outage
@@ -216,7 +258,23 @@ def test_cli_search_and_http_redirect_security_guards(
     assert main(["search", "Moonlight", "--dir", str(dl_dir), "--cache-dir", str(cache_dir)]) == 0
     assert "Download cancelled." in capsys.readouterr().out
 
-    assert main(["search", "Moonlight", "--select", "1", "--dir", str(dl_dir), "--instrument", "piano", "--cache-dir", str(cache_dir)]) == 0
+    assert (
+        main(
+            [
+                "search",
+                "Moonlight",
+                "--select",
+                "1",
+                "--dir",
+                str(dl_dir),
+                "--instrument",
+                "piano",
+                "--cache-dir",
+                str(cache_dir),
+            ]
+        )
+        == 0
+    )
     assert "MusicXML Ready" in capsys.readouterr().out
     assert (dl_dir / "moonlight.mxl").read_bytes() == mxl_bytes
 
@@ -254,7 +312,15 @@ def test_cli_search_and_http_redirect_security_guards(
             mp.setattr(
                 socket,
                 "getaddrinfo",
-                lambda *_a, _ip=rebind_ip, **_kw: [(socket.AF_INET6 if ":" in _ip else socket.AF_INET, socket.SOCK_STREAM, 6, "", (_ip, 443))],
+                lambda *_a, _ip=rebind_ip, **_kw: [
+                    (
+                        socket.AF_INET6 if ":" in _ip else socket.AF_INET,
+                        socket.SOCK_STREAM,
+                        6,
+                        "",
+                        (_ip, 443),
+                    )
+                ],
             )
             with pytest.raises(ValueError, match="Non-public IP"):
                 io_mod._PinnedHTTPSConnection("evil-rebind.example", 443).connect()
@@ -273,7 +339,9 @@ def test_cli_search_and_http_redirect_security_guards(
             super().close()
 
     monkeypatch.setattr(
-        urllib.request, "build_opener", lambda *_h: SimpleNamespace(open=lambda *_a, **_kw: _TrackedResp(b"PK"))
+        urllib.request,
+        "build_opener",
+        lambda *_h: SimpleNamespace(open=lambda *_a, **_kw: _TrackedResp(b"PK")),
     )
     with pytest.raises(ValueError, match="Only HTTPS"):
         download_score_result(valid, download_dir=tmp_path)
@@ -281,12 +349,19 @@ def test_cli_search_and_http_redirect_security_guards(
 
     handler = io_mod._SafeHttpsRedirectHandler()
     auth_req = urllib.request.Request(
-        "https://api.example.com/data", headers={"Authorization": "Bearer secret", "Cookie": "sid=1"}
+        "https://api.example.com/data",
+        headers={"Authorization": "Bearer secret", "Cookie": "sid=1"},
     )
     with pytest.raises(ValueError, match="Only HTTPS"):
         handler.redirect_request(auth_req, None, 302, "Found", {}, "http://evil.example.com/x")
-    redir_req = handler.redirect_request(auth_req, None, 302, "Found", {}, "https://cdn.other.com/x")
-    assert redir_req is not None and "Authorization" not in redir_req.headers and "Cookie" not in redir_req.headers
+    redir_req = handler.redirect_request(
+        auth_req, None, 302, "Found", {}, "https://cdn.other.com/x"
+    )
+    assert (
+        redir_req is not None
+        and "Authorization" not in redir_req.headers
+        and "Cookie" not in redir_req.headers
+    )
 
     monkeypatch.setattr(
         urllib.request,
@@ -338,9 +413,16 @@ def test_pdmx_sqlite_sync_search_extract_and_security(tmp_path: Path) -> None:
         cache_dir=cache_dir,
     )
     assert len(dvorak_hits) == 1 and dvorak_hits[0].composer == "Antonín Dvořák"
-    assert search_digital_scores(
-        "%", include_unsynced_pdmx=True, include_remote=False, include_local=False, cache_dir=cache_dir
-    ) == []
+    assert (
+        search_digital_scores(
+            "%",
+            include_unsynced_pdmx=True,
+            include_remote=False,
+            include_local=False,
+            cache_dir=cache_dir,
+        )
+        == []
+    )
     with pytest.raises(FileNotFoundError, match="pdmx sync --with-mxl"):
         download_score_result(dvorak_hits[0], download_dir=tmp_path / "dl")
 
@@ -352,7 +434,9 @@ def test_pdmx_sqlite_sync_search_extract_and_security(tmp_path: Path) -> None:
         include_local=False,
         cache_dir=cache_dir,
     )
-    assert gtr_hits[0].filename == "QmGuitar.mxl" and "Classical Guitar" in (gtr_hits[0].edition_note or "")
+    assert gtr_hits[0].filename == "QmGuitar.mxl" and "Classical Guitar" in (
+        gtr_hits[0].edition_note or ""
+    )
 
     mxl_bytes = write_mxl_bytes(make_simple_cello_score("Haydn Cello Concerto"), tmp_path)
     with tarfile.open(pdmx_dir / "mxl.tar.gz", "w:gz") as tf:
@@ -370,10 +454,29 @@ def test_pdmx_sqlite_sync_search_extract_and_security(tmp_path: Path) -> None:
     )
     saved_mxl = download_score_result(haydn_hits[0], download_dir=tmp_path / "dl")
     assert saved_mxl.read_bytes() == mxl_bytes
-    assert convert_music(saved_mxl, Instrument.CELLO, output_path=tmp_path / "haydn.musicxml").fingering_count == 4
+    assert (
+        convert_music(
+            saved_mxl, Instrument.CELLO, output_path=tmp_path / "haydn.musicxml"
+        ).fingering_count
+        == 4
+    )
 
     assert main(["pdmx", "status", "--cache-dir", str(cache_dir)]) == 0
-    assert main(["pdmx", "sync", "--pdmx-dir", str(pdmx_dir), "--no-download", "--include-license-conflicts", "--cache-dir", str(cache_dir)]) == 0
+    assert (
+        main(
+            [
+                "pdmx",
+                "sync",
+                "--pdmx-dir",
+                str(pdmx_dir),
+                "--no-download",
+                "--include-license-conflicts",
+                "--cache-dir",
+                str(cache_dir),
+            ]
+        )
+        == 0
+    )
     assert get_pdmx_status(cache_dir).score_count == 4
 
     for unsafe in ("../../etc/passwd", "/etc/passwd", "mxl/../../etc/passwd"):
@@ -389,10 +492,25 @@ def test_guitar_search_and_dadagp_sqlite_catalog(
     _stub_remote_sources(
         monkeypatch,
         quartets=lambda: [
-            _rec("Asturias Quartet Transcription", ".mxl", "OpenScore StringQuartets", "Isaac Albeniz", "asturias_q.mxl", "https://example.com/asturias_q.mxl")
+            _rec(
+                "Asturias Quartet Transcription",
+                ".mxl",
+                "OpenScore StringQuartets",
+                "Isaac Albeniz",
+                "asturias_q.mxl",
+                "https://example.com/asturias_q.mxl",
+            )
         ],
         gp_classical=lambda: [
-            _rec("Asturias (Leyenda)", ".gp5", "GP Classical Guitar", "Isaac Albeniz", "asturias.gp5", "https://example.com/asturias.gp5", edition_note="Classical Guitar TAB")
+            _rec(
+                "Asturias (Leyenda)",
+                ".gp5",
+                "GP Classical Guitar",
+                "Isaac Albeniz",
+                "asturias.gp5",
+                "https://example.com/asturias.gp5",
+                edition_note="Classical Guitar TAB",
+            )
         ],
     )
     gtr_hits = search_digital_scores(
@@ -435,7 +553,11 @@ def test_guitar_search_and_dadagp_sqlite_catalog(
         ("Bourree", ".tab", b"e|---0---|\n"),
     ):
         hits = search_digital_scores(
-            q, instrument=Instrument.GUITAR, include_remote=False, include_local=False, cache_dir=cache_dir
+            q,
+            instrument=Instrument.GUITAR,
+            include_remote=False,
+            include_local=False,
+            cache_dir=cache_dir,
         )
         assert hits and hits[0].source == "DadaGP" and hits[0].format_ext == expected_ext
         out = download_score_result(hits[0], download_dir=tmp_path / "dl_gp")
@@ -453,7 +575,9 @@ def test_guitar_search_and_dadagp_sqlite_catalog(
             gp_mod,
             "http_get_json",
             lambda _url, **_kw: {
-                "files": [{"key": "tabs.zip", "links": {"self": "https://cdn.other.example/tabs.zip"}}]
+                "files": [
+                    {"key": "tabs.zip", "links": {"self": "https://cdn.other.example/tabs.zip"}}
+                ]
             },
         )
         mp.setattr(
@@ -470,9 +594,17 @@ def test_guitar_search_and_dadagp_sqlite_catalog(
     assert seen_auth == [("https://cdn.other.example/tabs.zip", None)]
 
     def _raise_403(*_a: object, **_kw: object) -> object:
-        raise urllib.error.HTTPError("https://zenodo.org/api/records/4789123", 403, "Forbidden", {}, None)
+        raise urllib.error.HTTPError(
+            "https://zenodo.org/api/records/4789123",
+            403,
+            "Forbidden",
+            http.client.HTTPMessage(),
+            None,
+        )
 
-    monkeypatch.setattr(urllib.request, "build_opener", lambda *_h: SimpleNamespace(open=_raise_403))
+    monkeypatch.setattr(
+        urllib.request, "build_opener", lambda *_h: SimpleNamespace(open=_raise_403)
+    )
     with pytest.raises(RuntimeError, match="approved researcher access"):
         sync_gp_catalog(cache_dir=cache_dir, zenodo_record="4789123")
 
@@ -484,7 +616,15 @@ def test_guitar_search_and_dadagp_sqlite_catalog(
     _stub_remote_sources(
         monkeypatch,
         gp_classical=lambda: [
-            _rec("Etude1", ".gp5", "GP Classical Guitar", "Heitor Villa-Lobos", "Villa-Lobos_Etude1.gp5", "https://example.com/Villa-Lobos_Etude1.gp5", edition_note="Classical Guitar TAB")
+            _rec(
+                "Etude1",
+                ".gp5",
+                "GP Classical Guitar",
+                "Heitor Villa-Lobos",
+                "Villa-Lobos_Etude1.gp5",
+                "https://example.com/Villa-Lobos_Etude1.gp5",
+                edition_note="Classical Guitar TAB",
+            )
         ],
     )
     monkeypatch.setattr(
@@ -493,7 +633,25 @@ def test_guitar_search_and_dadagp_sqlite_catalog(
         _fake_opener(gp5_bytes, "https://example.com/Villa-Lobos_Etude1.gp5"),
     )
     cli_cache = tmp_path / "cli_gtr_cache"
-    assert main(["search", "villa-lobos etude 1", "--select", "1", "-i", "guitar", "--guitar-staff", "both", "--dir", str(tmp_path / "cli_dl"), "--cache-dir", str(cli_cache)]) == 0
+    assert (
+        main(
+            [
+                "search",
+                "villa-lobos etude 1",
+                "--select",
+                "1",
+                "-i",
+                "guitar",
+                "--guitar-staff",
+                "both",
+                "--dir",
+                str(tmp_path / "cli_dl"),
+                "--cache-dir",
+                str(cli_cache),
+            ]
+        )
+        == 0
+    )
     out_text = capsys.readouterr().out
     out_line = next(line for line in out_text.splitlines() if "Output MusicXML" in line)
     exported_xml = Path(out_line.split("Output MusicXML", 1)[1].strip())

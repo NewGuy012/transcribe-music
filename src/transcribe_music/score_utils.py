@@ -59,7 +59,6 @@ def run_subprocess(
     cwd: Path | str | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """Run an external CLI tool capturing text output and raising RuntimeError on timeout."""
-    kw: dict[str, object] = {"cwd": str(cwd)} if cwd is not None else {}
     try:
         return subprocess.run(
             list(cmd),
@@ -67,7 +66,7 @@ def run_subprocess(
             capture_output=True,
             text=True,
             timeout=timeout,
-            **kw,  # type: ignore[arg-type]
+            cwd=str(cwd) if cwd is not None else None,
         )
     except subprocess.TimeoutExpired as exc:
         raise RuntimeError(timeout_msg) from exc
@@ -129,7 +128,9 @@ _KEY_SPEC_RE = re.compile(r"^([A-Ga-g])([#b-]?)(?:\s*(minor|min|major|maj)|(m))?
 def parse_tuning_spec(spec: str, instrument: Instrument) -> tuple[int, ...]:
     """Parse a tuning preset ('drop-d', 'dadgad') or low-to-high pitches into string 1..N MIDI."""
     if instrument not in FRETTED_INSTRUMENTS:
-        raise ValueError(f"Custom tuning is only supported for fretted instruments, got {instrument.value}")
+        raise ValueError(
+            f"Custom tuning is only supported for fretted instruments, got {instrument.value}"
+        )
     raw = spec.strip()
     if not raw:
         raise ValueError("Tuning specification cannot be empty.")
@@ -182,7 +183,7 @@ def parse_key_spec(key_str: str) -> music21.key.Key:
     else:
         mode = "major"
     key_obj = music21.key.Key(f"{step}{acc}", mode)
-    if abs(int(key_obj.sharps)) > 7:
+    if key_obj.sharps is None or abs(int(key_obj.sharps)) > 7:
         raise ValueError(
             f"Unsupported key {key_str!r}: only standard key signatures (-7..7 accidentals) are supported."
         )
@@ -231,7 +232,7 @@ def slice_score_measures(
 
     total_kept = 0
     max_measure_found = 0
-    attr_classes = (
+    attr_classes: tuple[type[music21.base.Music21Object], ...] = (
         music21.clef.Clef,
         music21.meter.TimeSignature,
         music21.key.KeySignature,
@@ -246,7 +247,7 @@ def slice_score_measures(
             continue
 
         has_explicit_numbers = any(m.number is not None and m.number > 0 for m in measures)
-        active: dict[type[object], object] = {}
+        active: dict[type[music21.base.Music21Object], music21.base.Music21Object] = {}
         kept: list[music21.stream.Measure] = []
         for idx, m in enumerate(measures, start=1):
             m_num = (
@@ -375,7 +376,12 @@ def resolve_initial_key(
     try:
         analyzed = score.analyze("key")
         if isinstance(analyzed, music21.key.Key) and (
-            first_ks is None or int(analyzed.sharps) == int(first_ks.sharps)
+            first_ks is None
+            or (
+                analyzed.sharps is not None
+                and first_ks.sharps is not None
+                and int(analyzed.sharps) == int(first_ks.sharps)
+            )
         ):
             return analyzed
     except (music21.exceptions21.Music21Exception, ValueError, TypeError):
@@ -517,7 +523,9 @@ def prepare_playable_notes(
     items = sorted(iter_playable_notes(part), key=lambda el: float(el.getOffsetInHierarchy(part)))
     if articulation_types:
         for el in items:
-            el.articulations = [a for a in el.articulations if not isinstance(a, articulation_types)]
+            el.articulations = [
+                a for a in el.articulations if not isinstance(a, articulation_types)
+            ]
     return items
 
 
@@ -560,13 +568,15 @@ def coerce_to_score(
                 part.append(el)
             score.insert(0, part)
 
-    if score.metadata is None:
-        score.metadata = music21.metadata.Metadata()
-    resolved_title = (score.metadata.title or score.metadata.movementName or "").strip()
+    meta = score.metadata
+    if meta is None:
+        meta = music21.metadata.Metadata()
+        score.metadata = meta
+    resolved_title = (meta.title or meta.movementName or "").strip()
     if resolved_title and resolved_title != "Music21 Fragment":
-        score.metadata.title = resolved_title
+        meta.title = resolved_title
     elif default_title:
-        score.metadata.title = default_title
+        meta.title = default_title
     return score, warnings
 
 

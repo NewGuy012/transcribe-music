@@ -9,7 +9,8 @@ import music21
 
 
 class _HasNotesPose(Protocol):
-    notes_pose: tuple[tuple[int, int, int | str], ...]
+    @property
+    def notes_pose(self) -> tuple[tuple[int, int, int | str], ...]: ...
 
 
 def solve_viterbi_with_cost[S](

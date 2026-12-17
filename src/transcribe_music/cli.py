@@ -153,7 +153,9 @@ def _chord_window_spec(raw: str) -> tuple[float, ChordWindowMode]:
     try:
         val = float(raw)
     except ValueError as exc:
-        raise argparse.ArgumentTypeError(f"expected 'bar', 'half-bar', 'beat', or positive number, got {raw!r}") from exc
+        raise argparse.ArgumentTypeError(
+            f"expected 'bar', 'half-bar', 'beat', or positive number, got {raw!r}"
+        ) from exc
     if not math.isfinite(val) or val <= 0.0:
         raise argparse.ArgumentTypeError(f"expected positive finite number, got {val}")
     return val, ChordWindowMode.FIXED
@@ -182,7 +184,9 @@ def _enum_choices(enum_cls: type[Enum]) -> list[str]:
 
 
 def _add_cache_dir_arg(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--cache-dir", type=Path, default=Path(".transcribe_cache"), help="Cache directory.")
+    parser.add_argument(
+        "--cache-dir", type=Path, default=Path(".transcribe_cache"), help="Cache directory."
+    )
 
 
 def _add_guitar_staff_arg(parser: argparse.ArgumentParser, help_text: str) -> None:
@@ -226,7 +230,9 @@ def _cmd_convert(args: argparse.Namespace) -> None:
         pdf_dpi=args.dpi,
         omr_backend=OmrBackend(args.omr_backend),
     )
-    res = convert_music(input_path=args.input_file, instrument=inst, output_path=args.output, config=cfg)
+    res = convert_music(
+        input_path=args.input_file, instrument=inst, output_path=args.output, config=cfg
+    )
     if args.json:
         _print_json(asdict(res))
     else:
@@ -239,7 +245,17 @@ def _cmd_inspect(args: argparse.Namespace) -> None:
         _print_json(asdict(info))
         return
     show_gtr = any(p.tuning or p.capo for p in info.parts)
-    headers = ["#", "Part", "Instrument", "GM", "Clef", "Bars", "Notes", "Range", *(["Tuning", "Capo"] if show_gtr else [])]
+    headers = [
+        "#",
+        "Part",
+        "Instrument",
+        "GM",
+        "Clef",
+        "Bars",
+        "Notes",
+        "Range",
+        *(["Tuning", "Capo"] if show_gtr else []),
+    ]
     rows = [
         [
             str(p.index),
@@ -249,7 +265,9 @@ def _cmd_inspect(args: argparse.Namespace) -> None:
             p.clef or "-",
             str(p.measure_count),
             str(p.note_count),
-            f"{p.pitch_min}..{p.pitch_max}" if p.pitch_min is not None and p.pitch_max is not None else "-",
+            f"{p.pitch_min}..{p.pitch_max}"
+            if p.pitch_min is not None and p.pitch_max is not None
+            else "-",
             *([p.tuning or "-", str(p.capo) if p.capo else "-"] if show_gtr else []),
         ]
         for p in info.parts
@@ -259,7 +277,9 @@ def _cmd_inspect(args: argparse.Namespace) -> None:
 
 def _cmd_search(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
     inst = Instrument(args.instrument) if args.instrument is not None else None
-    parsed_formats = [tok.strip() for tok in args.formats.split(",") if tok.strip()] if args.formats else None
+    parsed_formats = (
+        [tok.strip() for tok in args.formats.split(",") if tok.strip()] if args.formats else None
+    )
     results = search_digital_scores(
         args.query,
         limit=args.limit,
@@ -276,7 +296,9 @@ def _cmd_search(args: argparse.Namespace, parser: argparse.ArgumentParser) -> No
 
     if not results:
         if args.json:
-            _print_json({"query": args.query, "selected": None, "downloaded_path": None, "result": None})
+            _print_json(
+                {"query": args.query, "selected": None, "downloaded_path": None, "result": None}
+            )
         else:
             print(f"No matching digital scores found for {args.query!r}.")
         return
@@ -299,11 +321,15 @@ def _cmd_search(args: argparse.Namespace, parser: argparse.ArgumentParser) -> No
             print("Download cancelled.")
             return
         if not raw_choice.isdigit() or not (1 <= int(raw_choice) <= len(results)):
-            parser.error(f"Invalid selection {raw_choice!r}. Enter a number from 1 to {len(results)}.")
+            parser.error(
+                f"Invalid selection {raw_choice!r}. Enter a number from 1 to {len(results)}."
+            )
         chosen_idx = int(raw_choice)
 
     chosen = results[chosen_idx - 1]
-    saved_path = download_score_result(chosen, output_path=args.output, download_dir=args.download_dir)
+    saved_path = download_score_result(
+        chosen, output_path=args.output, download_dir=args.download_dir
+    )
 
     res: TranscriptionResult | None = None
     if inst is not None:
@@ -325,7 +351,9 @@ def _cmd_search(args: argparse.Namespace, parser: argparse.ArgumentParser) -> No
         )
         return
 
-    print(f"Downloaded: {saved_path} ({chosen.format_ext.lstrip('.').upper()} from {chosen.source})")
+    print(
+        f"Downloaded: {saved_path} ({chosen.format_ext.lstrip('.').upper()} from {chosen.source})"
+    )
     if res is not None:
         _print_result(res)
     else:
@@ -338,7 +366,18 @@ def _cmd_cache_list(args: argparse.Namespace) -> None:
     if not rows:
         print("No cached jobs in SQLite.")
         return
-    headers = ["job_hash", "source_type", "instrument", "backend", "part", "measures", "notes", "chords", "fingerings", "elapsed_s"]
+    headers = [
+        "job_hash",
+        "source_type",
+        "instrument",
+        "backend",
+        "part",
+        "measures",
+        "notes",
+        "chords",
+        "fingerings",
+        "elapsed_s",
+    ]
     table_rows = [
         [
             str(r["job_hash"])[:10],
@@ -369,37 +408,133 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command")
 
-    p_conv = sub.add_parser("convert", help="Convert any digital score or fallback PDF to MusicXML.")
+    p_conv = sub.add_parser(
+        "convert", help="Convert any digital score or fallback PDF to MusicXML."
+    )
     p_conv.add_argument("input_file", type=_existing_file, help="Digital score or fallback .pdf.")
-    p_conv.add_argument("--instrument", "-i", required=True, choices=_enum_choices(Instrument), help="Target instrument.")
-    p_conv.add_argument("--output", "-o", type=Path, default=None, help="Output .musicxml or .mxl path.")
-    p_conv.add_argument("--part", "-p", default=None, help="Part number (1-based) or name filter (e.g. 'cello' or '1,2').")
-    p_conv.add_argument("--measures", default=None, type=_measure_range, help="Measure slice START-END or N (e.g. '1-16').")
+    p_conv.add_argument(
+        "--instrument",
+        "-i",
+        required=True,
+        choices=_enum_choices(Instrument),
+        help="Target instrument.",
+    )
+    p_conv.add_argument(
+        "--output", "-o", type=Path, default=None, help="Output .musicxml or .mxl path."
+    )
+    p_conv.add_argument(
+        "--part",
+        "-p",
+        default=None,
+        help="Part number (1-based) or name filter (e.g. 'cello' or '1,2').",
+    )
+    p_conv.add_argument(
+        "--measures",
+        default=None,
+        type=_measure_range,
+        help="Measure slice START-END or N (e.g. '1-16').",
+    )
     trans_grp = p_conv.add_mutually_exclusive_group()
-    trans_grp.add_argument("--transpose", type=_bounded_int(-24, 24), default=0, help="Transpose score by semitones (-24..24).")
-    trans_grp.add_argument("--key", default=None, help="Transpose score to target key (e.g. 'G', 'Bb', 'F#m').")
-    p_conv.add_argument("--fit-range", action="store_true", help="Shift octaves automatically if notes fall outside instrument range.")
+    trans_grp.add_argument(
+        "--transpose",
+        type=_bounded_int(-24, 24),
+        default=0,
+        help="Transpose score by semitones (-24..24).",
+    )
+    trans_grp.add_argument(
+        "--key", default=None, help="Transpose score to target key (e.g. 'G', 'Bb', 'F#m')."
+    )
+    p_conv.add_argument(
+        "--fit-range",
+        action="store_true",
+        help="Shift octaves automatically if notes fall outside instrument range.",
+    )
     p_conv.add_argument("--title", default=None, help="Override MusicXML work/movement title.")
     p_conv.add_argument("--composer", default=None, help="Override MusicXML composer metadata.")
-    p_conv.add_argument("--dpi", type=_bounded_int(150, 600), default=300, help="PDF rasterization DPI (150-600).")
-    p_conv.add_argument("--omr-backend", choices=_enum_choices(OmrBackend), default=OmrBackend.AUTO.value, help="PDF OMR backend (auto prefers Audiveris if installed, else homr).")
-    p_conv.add_argument("--chords", action=argparse.BooleanOptionalAction, default=True, help="Annotate chord symbols.")
-    p_conv.add_argument("--chord-window", type=_chord_window_spec, default=(2.0, ChordWindowMode.FIXED), help="Chord window: 'bar', 'half-bar', 'beat', or quarter-note beats (default: 2.0).")
-    p_conv.add_argument("--slash-chords", action=argparse.BooleanOptionalAction, default=True, help="Emit slash-chord bass inversions like Dm7/C (disable with --no-slash-chords).")
-    p_conv.add_argument("--roman-numerals", action="store_true", help="Annotate Roman numeral harmonic analysis below chord symbols.")
-    p_conv.add_argument("--fingering", action=argparse.BooleanOptionalAction, default=True, help="Annotate fingerings/TAB.")
-    p_conv.add_argument("--preserve-chords", action="store_true", help="Keep authored <harmony> chords when present.")
-    p_conv.add_argument("--preserve-fingering", action="store_true", help="Keep authored fingerings when present.")
+    p_conv.add_argument(
+        "--dpi", type=_bounded_int(150, 600), default=300, help="PDF rasterization DPI (150-600)."
+    )
+    p_conv.add_argument(
+        "--omr-backend",
+        choices=_enum_choices(OmrBackend),
+        default=OmrBackend.AUTO.value,
+        help="PDF OMR backend (auto prefers Audiveris if installed, else homr).",
+    )
+    p_conv.add_argument(
+        "--chords",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Annotate chord symbols.",
+    )
+    p_conv.add_argument(
+        "--chord-window",
+        type=_chord_window_spec,
+        default=(2.0, ChordWindowMode.FIXED),
+        help="Chord window: 'bar', 'half-bar', 'beat', or quarter-note beats (default: 2.0).",
+    )
+    p_conv.add_argument(
+        "--slash-chords",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Emit slash-chord bass inversions like Dm7/C (disable with --no-slash-chords).",
+    )
+    p_conv.add_argument(
+        "--roman-numerals",
+        action="store_true",
+        help="Annotate Roman numeral harmonic analysis below chord symbols.",
+    )
+    p_conv.add_argument(
+        "--fingering",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Annotate fingerings/TAB.",
+    )
+    p_conv.add_argument(
+        "--preserve-chords",
+        action="store_true",
+        help="Keep authored <harmony> chords when present.",
+    )
+    p_conv.add_argument(
+        "--preserve-fingering", action="store_true", help="Keep authored fingerings when present."
+    )
     tab_grp = p_conv.add_mutually_exclusive_group()
-    tab_grp.add_argument("--preserve-tab", dest="preserve_tab", action="store_true", help="Keep authored guitar/bass TAB placements when present (default).")
-    tab_grp.add_argument("--recompute-tab", dest="preserve_tab", action="store_false", help="Recompute guitar/bass TAB placements via Viterbi solver.")
+    tab_grp.add_argument(
+        "--preserve-tab",
+        dest="preserve_tab",
+        action="store_true",
+        help="Keep authored guitar/bass TAB placements when present (default).",
+    )
+    tab_grp.add_argument(
+        "--recompute-tab",
+        dest="preserve_tab",
+        action="store_false",
+        help="Recompute guitar/bass TAB placements via Viterbi solver.",
+    )
     p_conv.set_defaults(preserve_tab=True, handler=lambda a, _p: _cmd_convert(a))
-    _add_guitar_staff_arg(p_conv, "Fretted MusicXML staff layout: notation, tab, or both (alias: --staff-mode).")
-    p_conv.add_argument("--tuning", default=None, help="Override guitar/bass tuning (e.g. 'drop-d', 'dadgad', '5-string', or 'D2-A2-D3-G3-B3-E4').")
-    p_conv.add_argument("--capo", type=_capo_spec, default=None, help="Override guitar/bass capo fret (0..12) or 'auto' for Viterbi optimization.")
-    p_conv.add_argument("--render", choices=_enum_choices(RenderFormat), default=None, help="Render output via MuseScore Studio CLI (pdf, png, svg, mp3, wav).")
+    _add_guitar_staff_arg(
+        p_conv, "Fretted MusicXML staff layout: notation, tab, or both (alias: --staff-mode)."
+    )
+    p_conv.add_argument(
+        "--tuning",
+        default=None,
+        help="Override guitar/bass tuning (e.g. 'drop-d', 'dadgad', '5-string', or 'D2-A2-D3-G3-B3-E4').",
+    )
+    p_conv.add_argument(
+        "--capo",
+        type=_capo_spec,
+        default=None,
+        help="Override guitar/bass capo fret (0..12) or 'auto' for Viterbi optimization.",
+    )
+    p_conv.add_argument(
+        "--render",
+        choices=_enum_choices(RenderFormat),
+        default=None,
+        help="Render output via MuseScore Studio CLI (pdf, png, svg, mp3, wav).",
+    )
     p_conv.add_argument("--json", action="store_true", help="Print structured JSON output.")
-    p_conv.add_argument("--cache", action=argparse.BooleanOptionalAction, default=True, help="Use SQLite cache.")
+    p_conv.add_argument(
+        "--cache", action=argparse.BooleanOptionalAction, default=True, help="Use SQLite cache."
+    )
     _add_cache_dir_arg(p_conv)
 
     p_insp = sub.add_parser("inspect", help="List parts, instruments, clefs, and note counts.")
@@ -409,16 +544,46 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_search = sub.add_parser("search", help="Search symbolic score catalogs and download a pick.")
     p_search.add_argument("query", help="Title, composer, or keywords to search.")
-    p_search.add_argument("--limit", "-n", type=_bounded_int(1, 25), default=5, help="Maximum top results (1-25).")
-    p_search.add_argument("--select", "-s", type=_bounded_int(1), default=None, help="1-based index to download.")
+    p_search.add_argument(
+        "--limit", "-n", type=_bounded_int(1, 25), default=5, help="Maximum top results (1-25)."
+    )
+    p_search.add_argument(
+        "--select", "-s", type=_bounded_int(1), default=None, help="1-based index to download."
+    )
     p_search.add_argument("--output", "-o", type=Path, default=None, help="Output file or dir.")
-    p_search.add_argument("--dir", "-d", dest="download_dir", type=Path, default=Path("downloads"), help="Download dir.")
-    p_search.add_argument("--musicxml-only", action="store_true", help="Only return native MusicXML results.")
-    p_search.add_argument("--format", "-f", dest="formats", default=None, help="Comma-separated extension filter.")
-    p_search.add_argument("--instrument", "-i", choices=_enum_choices(Instrument), default=None, help="Prioritize matching scores and convert download immediately.")
-    _add_guitar_staff_arg(p_search, "Fretted MusicXML staff layout when converting with -i guitar/bass (default: notation).")
-    p_search.add_argument("--include-unsynced", action="store_true", help="Include local PDMX catalog rows whose score archives are not downloaded yet.")
-    p_search.add_argument("--offline", action="store_true", help="Search local corpora/indexes without network calls.")
+    p_search.add_argument(
+        "--dir",
+        "-d",
+        dest="download_dir",
+        type=Path,
+        default=Path("downloads"),
+        help="Download dir.",
+    )
+    p_search.add_argument(
+        "--musicxml-only", action="store_true", help="Only return native MusicXML results."
+    )
+    p_search.add_argument(
+        "--format", "-f", dest="formats", default=None, help="Comma-separated extension filter."
+    )
+    p_search.add_argument(
+        "--instrument",
+        "-i",
+        choices=_enum_choices(Instrument),
+        default=None,
+        help="Prioritize matching scores and convert download immediately.",
+    )
+    _add_guitar_staff_arg(
+        p_search,
+        "Fretted MusicXML staff layout when converting with -i guitar/bass (default: notation).",
+    )
+    p_search.add_argument(
+        "--include-unsynced",
+        action="store_true",
+        help="Include local PDMX catalog rows whose score archives are not downloaded yet.",
+    )
+    p_search.add_argument(
+        "--offline", action="store_true", help="Search local corpora/indexes without network calls."
+    )
     p_search.add_argument("--json", action="store_true", help="Print structured JSON output.")
     _add_cache_dir_arg(p_search)
     p_search.set_defaults(handler=_cmd_search)
@@ -427,7 +592,9 @@ def _build_parser() -> argparse.ArgumentParser:
     p_cache.set_defaults(handler=lambda _a, _p: p_cache.print_help())
     cache_sub = p_cache.add_subparsers(dest="subcommand")
     p_clist = cache_sub.add_parser("list", help="List cached MusicXML jobs stored in SQLite.")
-    p_clist.add_argument("--limit", "-n", type=_bounded_int(1), default=20, help="Max jobs to show.")
+    p_clist.add_argument(
+        "--limit", "-n", type=_bounded_int(1), default=20, help="Max jobs to show."
+    )
     _add_cache_dir_arg(p_clist)
     p_clist.set_defaults(handler=lambda a, _p: _cmd_cache_list(a))
     p_cclear = cache_sub.add_parser("clear", help="Clear cached entries in SQLite.")
@@ -445,8 +612,12 @@ def _build_parser() -> argparse.ArgumentParser:
     p_pdmx_sync.add_argument("--with-mxl", action="store_true", help="Download mxl.tar.gz.")
     p_pdmx_sync.add_argument("--with-mid", action="store_true", help="Download mid.tar.gz.")
     p_pdmx_sync.add_argument("--extract", action="store_true", help="Extract .tar.gz archives.")
-    p_pdmx_sync.add_argument("--no-download", action="store_true", help="Index local PDMX.csv without downloading.")
-    p_pdmx_sync.add_argument("--include-license-conflicts", action="store_true", help="Include license-flagged rows.")
+    p_pdmx_sync.add_argument(
+        "--no-download", action="store_true", help="Index local PDMX.csv without downloading."
+    )
+    p_pdmx_sync.add_argument(
+        "--include-license-conflicts", action="store_true", help="Include license-flagged rows."
+    )
     p_pdmx_sync.add_argument("--force", action="store_true", help="Re-download cached archives.")
     _add_cache_dir_arg(p_pdmx_sync)
     p_pdmx_sync.set_defaults(
@@ -470,9 +641,15 @@ def _build_parser() -> argparse.ArgumentParser:
     p_gp_st = gp_sub.add_parser("status", help="Inspect local DadaGP / Guitar Pro catalog status.")
     _add_cache_dir_arg(p_gp_st)
     p_gp_st.set_defaults(handler=lambda a, _p: _print_gp_status(get_gp_catalog_status(a.cache_dir)))
-    p_gp_sync = gp_sub.add_parser("sync", help="Index local Guitar Pro files or download a Zenodo record into SQLite.")
+    p_gp_sync = gp_sub.add_parser(
+        "sync", help="Index local Guitar Pro files or download a Zenodo record into SQLite."
+    )
     p_gp_sync.add_argument("--gp-dir", type=Path, default=None, help="Local Guitar Pro directory.")
-    p_gp_sync.add_argument("--zenodo-record", default=None, help="Optional Zenodo record ID (set ZENODO_TOKEN if restricted).")
+    p_gp_sync.add_argument(
+        "--zenodo-record",
+        default=None,
+        help="Optional Zenodo record ID (set ZENODO_TOKEN if restricted).",
+    )
     p_gp_sync.add_argument("--force", action="store_true", help="Re-download Zenodo archives.")
     _add_cache_dir_arg(p_gp_sync)
     p_gp_sync.set_defaults(

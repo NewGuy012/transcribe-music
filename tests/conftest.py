@@ -125,7 +125,9 @@ def make_progression_score() -> music21.stream.Score:
 
 def stub_musescore_render(monkeypatch: pytest.MonkeyPatch) -> None:
     """Stub MuseScore CLI to write synthetic PDF/PNG/SVG outputs."""
-    monkeypatch.setattr("transcribe_music.score_utils.find_musescore_executable", lambda: "/usr/bin/mscore")
+    monkeypatch.setattr(
+        "transcribe_music.score_utils.find_musescore_executable", lambda: "/usr/bin/mscore"
+    )
 
     def _fake(cmd: list[str], **_kw: object) -> SimpleNamespace:
         target = Path(cmd[cmd.index("-o") + 1])
@@ -140,8 +142,12 @@ def stub_musescore_render(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def stub_homr(monkeypatch: pytest.MonkeyPatch, run_fn: Callable[..., SimpleNamespace]) -> None:
     """Force homr OMR backend with a fake subprocess.run callback."""
-    monkeypatch.setattr("transcribe_music.transcribe.omr_pdf._find_audiveris_executable", lambda: None)
-    monkeypatch.setattr("shutil.which", lambda name: "/usr/local/bin/homr" if name == "homr" else None)
+    monkeypatch.setattr(
+        "transcribe_music.transcribe.omr_pdf._find_audiveris_executable", lambda: None
+    )
+    monkeypatch.setattr(
+        "shutil.which", lambda name: "/usr/local/bin/homr" if name == "homr" else None
+    )
     monkeypatch.setattr("subprocess.run", run_fn)
 
 
@@ -164,7 +170,11 @@ def write_pdf_file(path: Path, labels: tuple[str, ...] = ("Page 1", "Page 2")) -
         objs.append(
             f"{pid} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents {cid} 0 R >>\nendobj\n".encode()
         )
-        objs.append(f"{cid} 0 obj\n<< /Length {len(stream)} >>\nstream\n".encode() + stream + b"\nendstream\nendobj\n")
+        objs.append(
+            f"{cid} 0 obj\n<< /Length {len(stream)} >>\nstream\n".encode()
+            + stream
+            + b"\nendstream\nendobj\n"
+        )
     buf, offsets = bytearray(b"%PDF-1.4\n"), [0]
     for obj in objs:
         offsets.append(len(buf))
@@ -173,7 +183,9 @@ def write_pdf_file(path: Path, labels: tuple[str, ...] = ("Page 1", "Page 2")) -
     buf.extend(f"xref\n0 {len(offsets)}\n0000000000 65535 f \n".encode())
     for off in offsets[1:]:
         buf.extend(f"{off:010d} 00000 n \n".encode())
-    buf.extend(f"trailer\n<< /Size {len(offsets)} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode())
+    buf.extend(
+        f"trailer\n<< /Size {len(offsets)} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
+    )
     path.write_bytes(bytes(buf))
     return path
 
@@ -213,7 +225,10 @@ def write_gp5_file(
             if with_effects and b_idx == 0:
                 note.effect.hammer, note.effect.palmMute = True, True
             elif with_effects and b_idx == 1:
-                note.effect.slides, note.effect.harmonic = [gm.SlideType.shiftSlideTo], gm.NaturalHarmonic()
+                note.effect.slides, note.effect.harmonic = (
+                    [gm.SlideType.shiftSlideTo],
+                    gm.NaturalHarmonic(),
+                )
             elif with_effects and b_idx == 2:
                 note.effect.bend = gm.BendEffect(
                     type=gm.BendType.bend,
@@ -262,7 +277,7 @@ def write_gpif_file(
         "<GeneralMidi><Program>0</Program><PrimaryChannel>9</PrimaryChannel></GeneralMidi></Track>"
     )
     body = (
-        '<MasterBars><MasterBar><Time>4/4</Time><Key><AccidentalCount>1</AccidentalCount></Key>'
+        "<MasterBars><MasterBar><Time>4/4</Time><Key><AccidentalCount>1</AccidentalCount></Key>"
         '<Repeat start="true" end="true" count="2"/><Bars>0 1</Bars></MasterBar></MasterBars>'
         '<Bars><Bar id="0"><Voices>0 -1</Voices></Bar><Bar id="1"><Voices>1 -1</Voices></Bar></Bars>'
         '<Voices><Voice id="0"><Beats>0 1 2</Beats></Voice><Voice id="1"><Beats>3</Beats></Voice></Voices>'
@@ -284,7 +299,12 @@ def write_gpif_file(
         '<Rhythm id="2"><NoteValue>Whole</NoteValue></Rhythm></Rhythms>'
     )
     with zipfile.ZipFile(path, "w") as zf:
-        zf.writestr("Content/score.gpif", _gpif_envelope("GPIF Study", "GPIF Artist", 112, tracks, body, doctype=doctype, encoding=encoding))
+        zf.writestr(
+            "Content/score.gpif",
+            _gpif_envelope(
+                "GPIF Study", "GPIF Artist", 112, tracks, body, doctype=doctype, encoding=encoding
+            ),
+        )
     return path
 
 
@@ -330,7 +350,7 @@ def write_gpx_file(path: Path, *, compressed: bool = True, doctype: str = "") ->
         '<Property name="CapoFret"><Fret>2</Fret></Property></Properties></Track>'
     )
     body = (
-        '<MasterBars><MasterBar><Time>4/4</Time><Key><AccidentalCount>0</AccidentalCount></Key><Bars>0</Bars></MasterBar></MasterBars>'
+        "<MasterBars><MasterBar><Time>4/4</Time><Key><AccidentalCount>0</AccidentalCount></Key><Bars>0</Bars></MasterBar></MasterBars>"
         '<Bars><Bar id="0"><Voices>0 -1 -1 -1</Voices></Bar></Bars>'
         '<Voices><Voice id="0"><Beats>0 1 2</Beats></Voice></Voices>'
         '<Beats><Beat id="0"><Rhythm ref="0"/><Notes>0</Notes></Beat>'

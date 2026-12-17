@@ -9,6 +9,7 @@ import os
 import re
 import shutil
 import socket
+import ssl
 import stat
 import tarfile
 import tempfile
@@ -17,11 +18,11 @@ import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator, Iterator
 from contextlib import contextmanager
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 from urllib.parse import urlparse
 from xml.parsers import expat
 
@@ -34,9 +35,7 @@ USER_AGENT = f"transcribe-music/{_PKG_VERSION} (+https://github.com/transcribe-m
 MAX_MEMBER_BYTES = 50 * 1024 * 1024
 _MAX_ZIP_MEMBERS = 1000
 _MAX_REDIRECTS = 5
-_NUMERIC_HOST_RE = re.compile(
-    r"(?:0x[0-9a-f]+|0[0-7]+|\d+)(?:\.(?:0x[0-9a-f]+|0[0-7]+|\d+)){0,3}"
-)
+_NUMERIC_HOST_RE = re.compile(r"(?:0x[0-9a-f]+|0[0-7]+|\d+)(?:\.(?:0x[0-9a-f]+|0[0-7]+|\d+)){0,3}")
 _XML_EXTS = frozenset({".xml", ".musicxml", ".mei", ".mscx", ".gpif"})
 _STRIP_REDIRECT_HEADERS = frozenset({"authorization", "proxy-authorization", "cookie"})
 _NAT64_WELL_KNOWN = ipaddress.ip_network("64:ff9b::/96")
@@ -85,7 +84,9 @@ def validate_https_url(url: str) -> str:
         ipaddress.ip_address(host)
     except ValueError:
         if _NUMERIC_HOST_RE.fullmatch(host):
-            raise ValueError(f"Non-standard numeric download host is not permitted: {host!r}") from None
+            raise ValueError(
+                f"Non-standard numeric download host is not permitted: {host!r}"
+            ) from None
     else:
         _require_public_ip(host)
     return url
@@ -95,7 +96,7 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
     """Validate resolved peer IPs before connecting to prevent DNS SSRF and rebinding."""
 
     def connect(self) -> None:
-        if self._tunnel_host:
+        if getattr(self, "_tunnel_host", None):
             super().connect()
             return
         infos = socket.getaddrinfo(self.host, self.port, type=socket.SOCK_STREAM)
@@ -104,15 +105,20 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
         for _, _, _, _, sockaddr in infos:
             _require_public_ip(str(sockaddr[0]).split("%", 1)[0])
         last_err: OSError | None = None
+        default_timeout = getattr(socket, "_GLOBAL_DEFAULT_TIMEOUT", None)
+        source_address = getattr(self, "source_address", None)
+        ssl_context: ssl.SSLContext = (
+            getattr(self, "_context", None) or ssl.create_default_context()
+        )
         for family, socktype, proto, _, sockaddr in infos:
             sock = socket.socket(family, socktype, proto)
             try:
-                if self.timeout is not socket._GLOBAL_DEFAULT_TIMEOUT:
+                if self.timeout is not default_timeout:
                     sock.settimeout(self.timeout)
-                if self.source_address:
-                    sock.bind(self.source_address)
+                if source_address:
+                    sock.bind(source_address)
                 sock.connect(sockaddr)
-                self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+                self.sock = ssl_context.wrap_socket(sock, server_hostname=self.host)
                 return
             except OSError as exc:
                 sock.close()
@@ -122,7 +128,7 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
 
 class _SafeHTTPSHandler(urllib.request.HTTPSHandler):
     def https_open(self, req: urllib.request.Request) -> Any:
-        return self.do_open(_PinnedHTTPSConnection, req, context=self._context)
+        return self.do_open(_PinnedHTTPSConnection, req, context=getattr(self, "_context", None))
 
 
 class _SafeHttpsRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -222,7 +228,7 @@ def http_get_text(url: str, *, timeout: float = 12.0) -> str:
 
 
 @contextmanager
-def atomic_write_path(dest: Path) -> Iterator[Path]:
+def atomic_write_path(dest: Path) -> Generator[Path]:
     """Yield a closed same-directory temp path and atomically replace `dest` on clean exit."""
     dest = Path(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -273,7 +279,10 @@ def download_https_stream(
 ) -> Path:
     """Stream an HTTPS download atomically into `dest`, enforcing HTTPS redirects."""
     dest = Path(dest)
-    with open_https_response(url, headers=headers, timeout=timeout) as resp, atomic_write_path(dest) as tmp_path:
+    with (
+        open_https_response(url, headers=headers, timeout=timeout) as resp,
+        atomic_write_path(dest) as tmp_path,
+    ):
         total = 0
         with tmp_path.open("wb") as fh:
             for chunk in _read_bounded(resp, max_bytes, 262_144):
@@ -336,7 +345,7 @@ def parse_safe_xml(
     builder = ET.TreeBuilder() if build_tree else None
     parser = expat.ParserCreate()
 
-    def _reject(*_args: object) -> None:
+    def _reject(*_args: object) -> NoReturn:
         kind = "entity" if allow_doctype else "DTD/entity"
         raise ValueError(f"Unsafe XML {kind} declaration in {source_name}")
 
@@ -431,7 +440,9 @@ def check_zip_safety(
             raise ValueError(f"{zip_path.name} exceeds {_MAX_ZIP_MEMBERS} ZIP entry safety limit.")
         for info in infos:
             if is_zip_symlink(info):
-                raise ValueError(f"Archive entry '{info.filename}' is a symlink, not a regular file.")
+                raise ValueError(
+                    f"Archive entry '{info.filename}' is a symlink, not a regular file."
+                )
             clean = info.filename.replace("\\", "/").rstrip("/")
             if clean:
                 sanitize_relative_member(clean)
@@ -445,7 +456,9 @@ def check_zip_safety(
             if total > limit:
                 raise ValueError(f"{zip_path.name} exceeds {limit} byte uncompressed limit.")
             if check_xml and Path(clean).suffix.lower() in _XML_EXTS:
-                parse_safe_xml(data, f"{zip_path.name}:{clean}", allow_doctype=True, build_tree=False)
+                parse_safe_xml(
+                    data, f"{zip_path.name}:{clean}", allow_doctype=True, build_tree=False
+                )
 
 
 def read_bounded_zip_member(
@@ -471,9 +484,13 @@ def read_bounded_zip_member(
         if is_zip_symlink(target):
             raise ValueError(f"Archive entry '{target.filename}' is a symlink, not a regular file.")
         if target.file_size > max_bytes:
-            raise ValueError(f"{zip_path.name} entry '{target.filename}' exceeds {max_bytes} byte limit.")
+            raise ValueError(
+                f"{zip_path.name} entry '{target.filename}' exceeds {max_bytes} byte limit."
+            )
         with zf.open(target, "r") as fh:
             data = fh.read(max_bytes + 1)
         if len(data) > max_bytes:
-            raise ValueError(f"{zip_path.name} entry '{target.filename}' exceeds {max_bytes} byte limit.")
+            raise ValueError(
+                f"{zip_path.name} entry '{target.filename}' exceeds {max_bytes} byte limit."
+            )
         return data

@@ -172,5 +172,7 @@ def annotate_bowed_string_fingering(
             cost += same_finger_pen
         return cost
 
-    apply_string_articulations(elements, solve_viterbi(steps, _unary, _transition), include_fret=False)
+    apply_string_articulations(
+        elements, solve_viterbi(steps, _unary, _transition), include_fret=False
+    )
     return score

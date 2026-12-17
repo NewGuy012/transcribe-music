@@ -89,7 +89,9 @@ def _find_audiveris_executable() -> str | None:
     )
 
 
-def resolve_omr_backend(preferred: OmrBackend | str = OmrBackend.AUTO) -> Literal["audiveris", "homr"]:
+def resolve_omr_backend(
+    preferred: OmrBackend | str = OmrBackend.AUTO,
+) -> Literal["audiveris", "homr"]:
     """Resolve the active PDF OMR backend from user preference and local tooling."""
     backend = OmrBackend(preferred)
     if backend == OmrBackend.AUDIVERIS:
@@ -221,7 +223,9 @@ def stitch_musicxml_pages(
         return score
 
     merged_score = music21.stream.Score()
-    merged_score.metadata = music21.metadata.Metadata(title=title or f"{instrument.value.title()} Score")
+    merged_score.metadata = music21.metadata.Metadata(
+        title=title or f"{instrument.value.title()} Score"
+    )
     merged_parts: list[music21.stream.Part] = []
     next_measure_num = 1
 
@@ -253,7 +257,10 @@ def stitch_musicxml_pages(
 
 
 def _is_omr_tab_part(part: music21.stream.Part) -> bool:
-    if any(isinstance(c, music21.clef.TabClef) for c in part.recurse().getElementsByClass(music21.clef.Clef)):
+    if any(
+        isinstance(c, music21.clef.TabClef)
+        for c in part.recurse().getElementsByClass(music21.clef.Clef)
+    ):
         return True
     return any(
         getattr(sl, "staffLines", None) in {4, 6}
@@ -306,7 +313,11 @@ def run_pdf_omr(
     if selected == "audiveris":
         try:
             xml_paths = _run_audiveris_batch(pdf_path, work_dir)
-            return _finalize_omr_score(xml_paths, instrument, pdf_path.stem, warnings), "audiveris", warnings
+            return (
+                _finalize_omr_score(xml_paths, instrument, pdf_path.stem, warnings),
+                "audiveris",
+                warnings,
+            )
         except Exception as exc:
             if pref == OmrBackend.AUDIVERIS:
                 raise

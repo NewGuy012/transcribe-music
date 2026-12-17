@@ -110,7 +110,9 @@ def _load_musescore_file(path: Path) -> LoadedDigitalScore:
             fail_context=f"converting {path.name} to MusicXML",
         )
         if not tmp_xml.exists():
-            raise RuntimeError(f"MuseScore failed converting {path.name} to MusicXML: no output file.")
+            raise RuntimeError(
+                f"MuseScore failed converting {path.name} to MusicXML: no output file."
+            )
         parsed = music21.converter.parse(str(tmp_xml), format="musicxml")
         return _to_loaded_score(parsed, path, "musescore")
 
@@ -125,7 +127,9 @@ def _load_capella_file(path: Path) -> LoadedDigitalScore:
         except Exception as exc:
             if score_utils.find_musescore_executable() is not None:
                 loaded = _load_musescore_file(path)
-                loaded.warnings.append(f"Native .capx parser failed ({exc}); converted via MuseScore CLI.")
+                loaded.warnings.append(
+                    f"Native .capx parser failed ({exc}); converted via MuseScore CLI."
+                )
                 return loaded
             raise RuntimeError(
                 f"Failed parsing Capella XML file {path.name}: {exc}. "
@@ -148,10 +152,14 @@ def _load_lilypond_file(path: Path) -> LoadedDigitalScore:
         timeout_msg=f"python-ly timed out while converting {path.name} to MusicXML.",
     )
     xml_text = proc.stdout or ""
-    if proc.returncode != 0 or ("<score-partwise" not in xml_text and "<score-timewise" not in xml_text):
+    if proc.returncode != 0 or (
+        "<score-partwise" not in xml_text and "<score-timewise" not in xml_text
+    ):
         detail = proc.stderr.strip() or proc.stdout.strip() or "invalid MusicXML output"
         raise RuntimeError(f"python-ly failed converting {path.name}: {detail}")
-    parse_safe_xml(xml_text.encode("utf-8"), f"converted {path.name}", allow_doctype=True, build_tree=False)
+    parse_safe_xml(
+        xml_text.encode("utf-8"), f"converted {path.name}", allow_doctype=True, build_tree=False
+    )
     parsed = music21.converter.parseData(xml_text, format="musicxml")
     return _to_loaded_score(parsed, path, "python_ly", format_name="ly")
 

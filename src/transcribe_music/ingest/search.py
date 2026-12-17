@@ -283,7 +283,9 @@ def _fetch_openscore_lieder_index() -> list[dict[str, Any]]:
             continue
         parts = Path(clean_rel).parts
         composer = _format_composer_name(parts[1]) if len(parts) >= 2 else None
-        collection = parts[2].replace("_", " ").strip() if len(parts) >= 3 and parts[2] != "_" else ""
+        collection = (
+            parts[2].replace("_", " ").strip() if len(parts) >= 3 and parts[2] != "_" else ""
+        )
         song_title = parts[3].replace("_", " ").strip() if len(parts) >= 4 else Path(clean_rel).stem
         records.append(
             {
@@ -291,7 +293,9 @@ def _fetch_openscore_lieder_index() -> list[dict[str, Any]]:
                 "composer": composer,
                 "format_ext": ext,
                 "source": "OpenScore Lieder",
-                "filename": _safe_filename(f"{song_title}_{Path(clean_rel).name}", fallback_ext=ext),
+                "filename": _safe_filename(
+                    f"{song_title}_{Path(clean_rel).name}", fallback_ext=ext
+                ),
                 "download_url": f"{_OPENSCORE_LIEDER_RAW_PREFIX}{_encode_url_path(clean_rel)}",
             }
         )
@@ -347,7 +351,9 @@ def _fetch_gp_classical_guitar_index() -> list[dict[str, Any]]:
             "format_ext": ext,
             "source": "GP Classical Guitar",
             "filename": _safe_filename(Path(rel_path).name, fallback_ext=ext),
-            "edition_note": "Classical Guitar MIDI" if ext in {".mid", ".midi"} else "Classical Guitar TAB",
+            "edition_note": "Classical Guitar MIDI"
+            if ext in {".mid", ".midi"}
+            else "Classical Guitar TAB",
             "download_url": f"{_GP_CLASSICAL_GUITAR_RAW_PREFIX}{_encode_url_path(rel_path)}",
         }
 
@@ -400,7 +406,12 @@ def _search_music21_corpus(query: str) -> list[dict[str, Any]]:
 
 
 def _is_guitar_intent(q_tokens: list[str], instrument: Instrument | None) -> bool:
-    return instrument in FRETTED_INSTRUMENTS or "guitar" in q_tokens or "bass" in q_tokens or "tab" in q_tokens
+    return (
+        instrument in FRETTED_INSTRUMENTS
+        or "guitar" in q_tokens
+        or "bass" in q_tokens
+        or "tab" in q_tokens
+    )
 
 
 def _effective_format_priority(ext: str, guitar_intent: bool, default: float = 0.0) -> float:
@@ -483,7 +494,11 @@ def _score_candidate(
     score += float(record.get("source_bonus", 0.0) or 0.0)
 
     if guitar_intent:
-        if source in {"GP Classical Guitar", "DadaGP"} or "guitar" in hay_words or "tab" in hay_words:
+        if (
+            source in {"GP Classical Guitar", "DadaGP"}
+            or "guitar" in hay_words
+            or "tab" in hay_words
+        ):
             score += 4.0
         if source == "OpenScore StringQuartets" and "quartet" not in q_tokens:
             score -= 4.0
@@ -538,19 +553,31 @@ def search_digital_scores(
 
     tasks: list[Callable[[], list[dict[str, Any]]]] = [
         lambda: _load_or_fetch_index(
-            cache_dir, "openscore_orchestra", _fetch_openscore_orchestra_index, allow_network=include_remote
+            cache_dir,
+            "openscore_orchestra",
+            _fetch_openscore_orchestra_index,
+            allow_network=include_remote,
         ),
         lambda: _load_or_fetch_index(
-            cache_dir, "openscore_lieder", _fetch_openscore_lieder_index, allow_network=include_remote
+            cache_dir,
+            "openscore_lieder",
+            _fetch_openscore_lieder_index,
+            allow_network=include_remote,
         ),
         lambda: _load_or_fetch_index(
-            cache_dir, "openscore_stringquartets", _fetch_openscore_sq_index, allow_network=include_remote
+            cache_dir,
+            "openscore_stringquartets",
+            _fetch_openscore_sq_index,
+            allow_network=include_remote,
         ),
         lambda: _load_or_fetch_index(
             cache_dir, "when_in_rome", _fetch_when_in_rome_index, allow_network=include_remote
         ),
         lambda: _load_or_fetch_index(
-            cache_dir, "gp_classical_guitar", _fetch_gp_classical_guitar_index, allow_network=include_remote
+            cache_dir,
+            "gp_classical_guitar",
+            _fetch_gp_classical_guitar_index,
+            allow_network=include_remote,
         ),
     ]
     if include_local:
@@ -660,6 +687,10 @@ def download_score_result(
 
     if result.local_corpus_path:
         src_path = music21.corpus.getWork(result.local_corpus_path)
+        if isinstance(src_path, list):
+            if not src_path:
+                raise FileNotFoundError(f"Corpus work not found: {result.local_corpus_path!r}")
+            src_path = src_path[0]
         return copy_file_safe(Path(src_path), dest)
 
     if result.pdmx_dir and result.pdmx_member:
@@ -669,7 +700,9 @@ def download_score_result(
         return extract_gp_catalog_member(result.gp_dir, result.gp_member, dest)
 
     if not result.download_url:
-        raise ValueError(f"Search result has no downloadable URL or local corpus path: {result.title}")
+        raise ValueError(
+            f"Search result has no downloadable URL or local corpus path: {result.title}"
+        )
 
     return download_https_stream(
         result.download_url,

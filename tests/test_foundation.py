@@ -6,6 +6,7 @@ import builtins
 import copy
 import xml.etree.ElementTree as ET
 import zipfile
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import music21
@@ -84,7 +85,9 @@ def test_export_musicxml_baseline_and_sqlite_catalog(tmp_path: Path) -> None:
     outside_xml = tmp_path / "outside.musicxml"
     outside_xml.write_bytes(out_xml.read_bytes())
     with open_sqlite(store.db_path) as con:
-        con.execute("UPDATE jobs SET musicxml_path = ? WHERE job_hash = ?", [str(outside_xml), job_hash])
+        con.execute(
+            "UPDATE jobs SET musicxml_path = ? WHERE job_hash = ?", [str(outside_xml), job_hash]
+        )
     assert store.get_cached_job(job_hash) is None
 
     with open_sqlite(store.db_path) as con:
@@ -119,10 +122,16 @@ def test_pdf_rasterization_and_missing_extra_hint(
 
     real_import = builtins.__import__
 
-    def _block_pypdfium2(name: str, *args: object, **kwargs: object) -> object:
+    def _block_pypdfium2(
+        name: str,
+        globals: Mapping[str, object] | None = None,
+        locals: Mapping[str, object] | None = None,
+        fromlist: Sequence[str] | None = (),
+        level: int = 0,
+    ) -> object:
         if name == "pypdfium2":
             raise ImportError("No module named 'pypdfium2'")
-        return real_import(name, *args, **kwargs)
+        return real_import(name, globals, locals, fromlist, level)
 
     monkeypatch.setattr(builtins, "__import__", _block_pypdfium2)
     with pytest.raises(RuntimeError, match="uv sync --extra pdf"):
@@ -164,7 +173,9 @@ def test_export_repairs_durations_and_supports_multivoice(tmp_path: Path) -> Non
     assert flat_metrics.measure_count >= 8
     flat_root = ET.parse(flat_xml).getroot()
     assert flat_root.findtext(".//measure[@number='1']/attributes/clef/sign") == "F"
-    assert all(len(m.findall("./note/rest[@measure='yes']")) <= 1 for m in flat_root.findall(".//measure"))
+    assert all(
+        len(m.findall("./note/rest[@measure='yes']")) <= 1 for m in flat_root.findall(".//measure")
+    )
 
     mv_score = music21.stream.Score()
     mv_part = music21.stream.Part()
@@ -181,7 +192,9 @@ def test_export_repairs_durations_and_supports_multivoice(tmp_path: Path) -> Non
     mv_part.append(mv_m)
     mv_score.insert(0, mv_part)
 
-    mv_metrics, mv_warnings = export_musicxml(mv_score, tmp_path / "multivoice.musicxml", Instrument.PIANO)
+    mv_metrics, mv_warnings = export_musicxml(
+        mv_score, tmp_path / "multivoice.musicxml", Instrument.PIANO
+    )
     assert not mv_warnings
     assert mv_metrics.note_count == 3
 
@@ -193,7 +206,9 @@ def test_export_repairs_durations_and_supports_multivoice(tmp_path: Path) -> Non
         v.insert(0.0, music21.note.Rest(quarterLength=4.0))
         mv_rest_m.insert(0, v)
     mv_rest_score.parts[0].append(mv_rest_m)
-    mv_rest_metrics, _ = export_musicxml(mv_rest_score, tmp_path / "mv_rest.musicxml", Instrument.GUITAR)
+    mv_rest_metrics, _ = export_musicxml(
+        mv_rest_score, tmp_path / "mv_rest.musicxml", Instrument.GUITAR
+    )
     assert mv_rest_metrics.measure_count == 1 and mv_rest_metrics.note_count == 0
 
 
@@ -253,34 +268,28 @@ def test_export_atomic_rollback_and_guitar_meta(
     assert get_guitar_track_meta(copy.deepcopy(part)) == meta
     assert format_tuning_label(meta.open_string_midi) == "D2-A2-D3-G3-B3-E4"
 
-    guitar_hashes = {
-        compute_job_hash(SourceType.DIGITAL, "abc", TranscriptionConfig(instrument=Instrument.GUITAR, **kw))
-        for kw in (
-            {},
-            {"guitar_staff": GuitarStaffMode.TAB},
-            {"preserve_existing_tab": False},
-            {"tuning": "drop-d"},
-            {"capo": "auto"},
-            {"capo": 2},
-        )
-    }
-    assert len(guitar_hashes) == 6
+    guitar_cfgs = (
+        TranscriptionConfig(instrument=Instrument.GUITAR),
+        TranscriptionConfig(instrument=Instrument.GUITAR, guitar_staff=GuitarStaffMode.TAB),
+        TranscriptionConfig(instrument=Instrument.GUITAR, preserve_existing_tab=False),
+        TranscriptionConfig(instrument=Instrument.GUITAR, tuning="drop-d"),
+        TranscriptionConfig(instrument=Instrument.GUITAR, capo="auto"),
+        TranscriptionConfig(instrument=Instrument.GUITAR, capo=2),
+    )
+    assert len({compute_job_hash(SourceType.DIGITAL, "abc", cfg) for cfg in guitar_cfgs}) == 6
 
-    piano_hashes = {
-        compute_job_hash(SourceType.DIGITAL, "abc", TranscriptionConfig(instrument=Instrument.PIANO, **kw))
-        for kw in (
-            {},
-            {"chord_window_beats": 1.0},
-            {"chord_window_mode": ChordWindowMode.BAR},
-            {"include_slash_chords": False},
-            {"roman_numerals": True},
-            {"transpose_semitones": 2},
-            {"target_key": "G"},
-            {"measures": (1, 4)},
-            {"fit_range": True},
-        )
-    }
-    assert len(piano_hashes) == 9
+    piano_cfgs = (
+        TranscriptionConfig(instrument=Instrument.PIANO),
+        TranscriptionConfig(instrument=Instrument.PIANO, chord_window_beats=1.0),
+        TranscriptionConfig(instrument=Instrument.PIANO, chord_window_mode=ChordWindowMode.BAR),
+        TranscriptionConfig(instrument=Instrument.PIANO, include_slash_chords=False),
+        TranscriptionConfig(instrument=Instrument.PIANO, roman_numerals=True),
+        TranscriptionConfig(instrument=Instrument.PIANO, transpose_semitones=2),
+        TranscriptionConfig(instrument=Instrument.PIANO, target_key="G"),
+        TranscriptionConfig(instrument=Instrument.PIANO, measures=(1, 4)),
+        TranscriptionConfig(instrument=Instrument.PIANO, fit_range=True),
+    )
+    assert len({compute_job_hash(SourceType.DIGITAL, "abc", cfg) for cfg in piano_cfgs}) == 9
     with pytest.raises(ValueError, match="chord_window_beats"):
         TranscriptionConfig(instrument=Instrument.PIANO, chord_window_beats=0.0)
     with pytest.raises(ValueError, match="target_key"):
@@ -351,8 +360,14 @@ def test_title_casing_metadata_overrides_and_key_mode_refinement(tmp_path: Path)
         format_score_title("schubert_moments_musicaux_op94_no3_d780")
         == "Schubert Moments Musicaux Op. 94 No. 3 D. 780"
     )
-    assert format_score_title("massenet_thais_meditation_violin_piano") == "Massenet Thais Meditation Violin Piano"
-    assert format_score_title("bach_bwv1007_cello_suite_1_prelude") == "Bach BWV 1007 Cello Suite 1 Prelude"
+    assert (
+        format_score_title("massenet_thais_meditation_violin_piano")
+        == "Massenet Thais Meditation Violin Piano"
+    )
+    assert (
+        format_score_title("bach_bwv1007_cello_suite_1_prelude")
+        == "Bach BWV 1007 Cello Suite 1 Prelude"
+    )
     assert format_score_title("bach_wtc1_prelude_01_c_major.mxl") == "Bach WTC 1 Prelude 01 C Major"
 
     # MIDI with F minor tagged as -4 major refines to minor; auto-title formats stem while --title stays verbatim
@@ -379,7 +394,24 @@ def test_title_casing_metadata_overrides_and_key_mode_refinement(tmp_path: Path)
     assert auto_root.findtext(".//measure[@number='1']/attributes/key/mode") == "minor"
 
     custom_out = tmp_path / "custom.musicxml"
-    assert main(["convert", str(mid_in), "-i", "piano", "--title", "op94_no3_custom_slug", "--composer", "Franz Schubert", "--no-cache", "-o", str(custom_out)]) == 0
+    assert (
+        main(
+            [
+                "convert",
+                str(mid_in),
+                "-i",
+                "piano",
+                "--title",
+                "op94_no3_custom_slug",
+                "--composer",
+                "Franz Schubert",
+                "--no-cache",
+                "-o",
+                str(custom_out),
+            ]
+        )
+        == 0
+    )
     custom_root = ET.parse(custom_out).getroot()
     assert custom_root.findtext("work/work-title") == "op94_no3_custom_slug"
     assert custom_root.findtext("movement-title") == "op94_no3_custom_slug"

@@ -32,7 +32,16 @@ from transcribe_music.score_utils import (
 )
 
 _INSTRUMENT_KEYWORDS: dict[Instrument, tuple[str, ...]] = {
-    Instrument.PIANO: ("piano", "klavier", "pno", "keyboard", "rh", "lh", "right hand", "left hand"),
+    Instrument.PIANO: (
+        "piano",
+        "klavier",
+        "pno",
+        "keyboard",
+        "rh",
+        "lh",
+        "right hand",
+        "left hand",
+    ),
     Instrument.GUITAR: ("guitar", "chitarra", "gitarre", "guitare", "gtr", "nylon", "steel"),
     Instrument.BASS: (
         "bass guitar",
@@ -55,7 +64,18 @@ _INSTRUMENT_KEYWORDS: dict[Instrument, tuple[str, ...]] = {
 
 _KEYWORD_FALSE_POSITIVES: dict[Instrument, tuple[str, ...]] = {
     Instrument.BASS: ("bassoon", "clarinet", "trombone", "tuba", "drum", "sax"),
-    Instrument.VIOLA: ("sax", "clarinet", "flute", "voice", "vocal", "choir", "trombone", "horn", "recorder", "oboe"),
+    Instrument.VIOLA: (
+        "sax",
+        "clarinet",
+        "flute",
+        "voice",
+        "vocal",
+        "choir",
+        "trombone",
+        "horn",
+        "recorder",
+        "oboe",
+    ),
 }
 _ENSEMBLE_PENALTY_TOKENS = ("tutti", "ripieno", "orchestra", "continuo", "bassi", "rip.")
 
@@ -291,7 +311,9 @@ def _insert_grouped_events(
     fill_stream_rest_gaps(measure, bar_ql)
 
 
-def _split_single_part_piano(src_part: music21.stream.Part) -> tuple[music21.stream.Part, music21.stream.Part]:
+def _split_single_part_piano(
+    src_part: music21.stream.Part,
+) -> tuple[music21.stream.Part, music21.stream.Part]:
     """Split a single-part piano stream into Grand Staff RH (Treble) and LH (Bass)."""
     working = copy.deepcopy(src_part)
     if not list(working.getElementsByClass(music21.stream.Measure)):
@@ -309,7 +331,9 @@ def _split_single_part_piano(src_part: music21.stream.Part) -> tuple[music21.str
             active_bar_ql = Fraction(ts.barDuration.quarterLength).limit_denominator(24)
 
         m_dur = to_frac(m.duration.quarterLength)
-        is_pickup = m_idx == 0 and (m.number == 0 or (m.paddingLeft or 0) > 0) and 0 < m_dur < active_bar_ql
+        is_pickup = (
+            m_idx == 0 and (m.number == 0 or (m.paddingLeft or 0) > 0) and 0 < m_dur < active_bar_ql
+        )
         bar_ql = m_dur if is_pickup else active_bar_ql
 
         rh_m = music21.stream.Measure(number=m.number)
@@ -423,7 +447,8 @@ def check_and_fit_range(
 
     spec = INSTRUMENT_SPECS[instrument]
     lo, hi = playable_midi_bounds(
-        instrument, resolve_fretted_meta(parts[0], instrument) if instrument in FRETTED_INSTRUMENTS else None
+        instrument,
+        resolve_fretted_meta(parts[0], instrument) if instrument in FRETTED_INSTRUMENTS else None,
     )
 
     def _sounding_offset(part: music21.stream.Part) -> int:
@@ -567,7 +592,9 @@ def select_and_adapt_parts(
 
     part_copy = copy.deepcopy(parts[chosen_indices[0]])
     if instrument in FRETTED_INSTRUMENTS:
-        _adapt_fretted_part(part_copy, instrument, is_sounding_pitch_source=is_sounding_pitch_source)
+        _adapt_fretted_part(
+            part_copy, instrument, is_sounding_pitch_source=is_sounding_pitch_source
+        )
     else:
         replace_or_insert_initial_clef(
             part_copy,

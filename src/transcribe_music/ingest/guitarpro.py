@@ -36,7 +36,9 @@ _NOTE_VALUE_QL: dict[str, Fraction] = {
 _DEFAULT_GUITAR_TUNING = INSTRUMENT_SPECS[Instrument.GUITAR].open_string_midi
 _DEFAULT_BASS_TUNING = INSTRUMENT_SPECS[Instrument.BASS].open_string_midi
 _BASS_GM_PROGRAMS = frozenset(INSTRUMENT_SPECS[Instrument.BASS].gm_programs)
-_FRETTED_GM_PROGRAMS = frozenset(INSTRUMENT_SPECS[Instrument.GUITAR].gm_programs) | _BASS_GM_PROGRAMS
+_FRETTED_GM_PROGRAMS = (
+    frozenset(INSTRUMENT_SPECS[Instrument.GUITAR].gm_programs) | _BASS_GM_PROGRAMS
+)
 
 
 @dataclass(frozen=True)
@@ -257,7 +259,9 @@ def parse_gp35_file(path: Path) -> tuple[music21.stream.Score, list[str]]:
         if not tr.isPercussionTrack and getattr(tr.channel, "channel", 0) != 9
     ]
     if not non_percussion:
-        raise ValueError(f"{path.name} contains only percussion tracks; no pitched tracks to convert.")
+        raise ValueError(
+            f"{path.name} contains only percussion tracks; no pitched tracks to convert."
+        )
 
     quarter_ticks = gm.Duration.quarterTime or 960
     slide_out_types = {gm.SlideType.shiftSlideTo, gm.SlideType.legatoSlideTo}
@@ -281,12 +285,16 @@ def parse_gp35_file(path: Path) -> tuple[music21.stream.Score, list[str]]:
             header = gp_m.header
             ts_num = int(header.timeSignature.numerator)
             ts_den = int(header.timeSignature.denominator.value)
-            fifths = int(header.keySignature.value[0]) if hasattr(header.keySignature, "value") else 0
+            fifths = (
+                int(header.keySignature.value[0]) if hasattr(header.keySignature, "value") else 0
+            )
             repeat_close = int(getattr(header, "repeatClose", -1) or -1)
 
             voices: list[tuple[int, tuple[_GpBeatEvent, ...]]] = []
             for v_idx, gp_voice in enumerate(gp_m.voices):
-                if not gp_voice.beats or all(b.status == gm.BeatStatus.empty for b in gp_voice.beats):
+                if not gp_voice.beats or all(
+                    b.status == gm.BeatStatus.empty for b in gp_voice.beats
+                ):
                     continue
                 beat_events: list[_GpBeatEvent] = []
                 for beat in gp_voice.beats:
@@ -310,7 +318,11 @@ def parse_gp35_file(path: Path) -> tuple[music21.stream.Score, list[str]]:
                             continue
                         s_num = (
                             int(gp_note.string)
-                            if (is_guitar and 1 <= gp_note.string <= n_strings and 0 <= gp_note.value <= 24)
+                            if (
+                                is_guitar
+                                and 1 <= gp_note.string <= n_strings
+                                and 0 <= gp_note.value <= 24
+                            )
                             else None
                         )
                         fret = int(gp_note.value) if s_num is not None else None
@@ -552,7 +564,11 @@ def _gpif_tuning_and_capo(track_el: ET.Element) -> tuple[tuple[int, ...] | None,
     for prop in prop_elems:
         name = prop.attrib.get("name", "").strip()
         if name == "Tuning" and tuning is None:
-            vals = [v for tok in (prop.findtext("Pitches") or "").split() if (v := try_int(tok)) is not None]
+            vals = [
+                v
+                for tok in (prop.findtext("Pitches") or "").split()
+                if (v := try_int(tok)) is not None
+            ]
             if vals:
                 tuning = tuple(reversed(vals))  # GPIF stores low-to-high; reverse to string 1..N
         elif (
@@ -590,13 +606,17 @@ def parse_gpif_file(gp_path: Path) -> tuple[music21.stream.Score, list[str]] | N
     tracks_elems = root.findall("./Tracks/Track")
     pitched_tracks = [(i, tr) for i, tr in enumerate(tracks_elems) if not _gpif_is_percussion(tr)]
     if not pitched_tracks:
-        raise ValueError(f"{gp_path.name} contains only percussion tracks; no pitched tracks to convert.")
+        raise ValueError(
+            f"{gp_path.name} contains only percussion tracks; no pitched tracks to convert."
+        )
 
     bars_by_id = {b.attrib["id"]: b for b in root.findall("./Bars/Bar") if "id" in b.attrib}
     voices_by_id = {v.attrib["id"]: v for v in root.findall("./Voices/Voice") if "id" in v.attrib}
     beats_by_id = {b.attrib["id"]: b for b in root.findall("./Beats/Beat") if "id" in b.attrib}
     notes_by_id = {n.attrib["id"]: n for n in root.findall("./Notes/Note") if "id" in n.attrib}
-    rhythms_by_id = {r.attrib["id"]: r for r in root.findall("./Rhythms/Rhythm") if "id" in r.attrib}
+    rhythms_by_id = {
+        r.attrib["id"]: r for r in root.findall("./Rhythms/Rhythm") if "id" in r.attrib
+    }
     master_bars = root.findall("./MasterBars/MasterBar")
 
     tracks: list[_GpTrackData] = []
@@ -608,7 +628,9 @@ def parse_gpif_file(gp_path: Path) -> tuple[music21.stream.Score, list[str]] | N
                 break
         tuning, capo_fret = _gpif_tuning_and_capo(track_el)
         is_guitar = gm_prog in _FRETTED_GM_PROGRAMS or tuning is not None
-        default_tuning = _DEFAULT_BASS_TUNING if gm_prog in _BASS_GM_PROGRAMS else _DEFAULT_GUITAR_TUNING
+        default_tuning = (
+            _DEFAULT_BASS_TUNING if gm_prog in _BASS_GM_PROGRAMS else _DEFAULT_GUITAR_TUNING
+        )
         open_strings = tuning or (default_tuning if is_guitar else ())
 
         measures: list[_GpMeasureData] = []
@@ -638,7 +660,9 @@ def parse_gpif_file(gp_path: Path) -> tuple[music21.stream.Score, list[str]] | N
             voices: list[tuple[int, tuple[_GpBeatEvent, ...]]] = []
             for v_idx, vid in enumerate(voice_ids):
                 beat_ids = [
-                    bid for bid in (voices_by_id[vid].findtext("Beats") or "").split() if bid in beats_by_id
+                    bid
+                    for bid in (voices_by_id[vid].findtext("Beats") or "").split()
+                    if bid in beats_by_id
                 ]
                 beat_events: list[_GpBeatEvent] = []
                 for bid in beat_ids:
@@ -650,7 +674,9 @@ def parse_gpif_file(gp_path: Path) -> tuple[music21.stream.Score, list[str]] | N
                         rhythms_by_id.get(r_tag.attrib.get("ref", "") if r_tag is not None else "")
                     )
                     note_ids = [
-                        nid for nid in (beat_el.findtext("Notes") or "").split() if nid in notes_by_id
+                        nid
+                        for nid in (beat_el.findtext("Notes") or "").split()
+                        if nid in notes_by_id
                     ]
                     if not note_ids:
                         beat_events.append(_GpBeatEvent(ql=ql, notes=()))
@@ -679,8 +705,12 @@ def parse_gpif_file(gp_path: Path) -> tuple[music21.stream.Score, list[str]] | N
                             cand = len(open_strings) - gpif_s
                             if 1 <= cand <= len(open_strings):
                                 s_num = cand
-                        raw_fret = try_int(props["fret"].findtext("Fret")) if "fret" in props else None
-                        fret_num = raw_fret if (raw_fret is not None and 0 <= raw_fret <= 24) else None
+                        raw_fret = (
+                            try_int(props["fret"].findtext("Fret")) if "fret" in props else None
+                        )
+                        fret_num = (
+                            raw_fret if (raw_fret is not None and 0 <= raw_fret <= 24) else None
+                        )
 
                         midi_val: int | None = None
                         if (
@@ -688,7 +718,12 @@ def parse_gpif_file(gp_path: Path) -> tuple[music21.stream.Score, list[str]] | N
                             and (raw_m := try_int(props["midi"].findtext("Number"))) is not None
                         ):
                             midi_val = raw_m + capo_fret
-                        if midi_val is None and s_num is not None and fret_num is not None and open_strings:
+                        if (
+                            midi_val is None
+                            and s_num is not None
+                            and fret_num is not None
+                            and open_strings
+                        ):
                             midi_val = open_strings[s_num - 1] + fret_num + capo_fret
                         if midi_val is None or not (0 <= midi_val <= 127):
                             continue

@@ -31,7 +31,9 @@ _AUTO_CAPO_MAX = 7
 class _GuitarPose:
     """Playable single-note or multi-note chord voicing on guitar strings."""
 
-    notes_pose: tuple[tuple[int, int, int], ...]  # ((string_1_to_N, fret_0_to_24, finger_0_to_4), ...)
+    notes_pose: tuple[
+        tuple[int, int, int], ...
+    ]  # ((string_1_to_N, fret_0_to_24, finger_0_to_4), ...)
     anchor_fret: float
     span: int
 
@@ -89,7 +91,9 @@ def _single_note_poses(
     return poses
 
 
-def _assign_chord_fingers(combo: tuple[tuple[int, int], ...] | list[tuple[int, int]]) -> _GuitarPose:
+def _assign_chord_fingers(
+    combo: tuple[tuple[int, int], ...] | list[tuple[int, int]],
+) -> _GuitarPose:
     fretted = [(idx, s, f) for idx, (s, f) in enumerate(combo) if f > 0]
     if not fretted:
         poses = tuple((s, 0, 0) for s, _ in combo)
@@ -112,9 +116,7 @@ def _assign_chord_fingers(combo: tuple[tuple[int, int], ...] | list[tuple[int, i
             fingers_by_idx[orig_idx] = min(4, assigned)
             next_finger = min(4, fingers_by_idx[orig_idx] + 1)
 
-    poses = tuple(
-        (s, f, 0 if f == 0 else fingers_by_idx[idx]) for idx, (s, f) in enumerate(combo)
-    )
+    poses = tuple((s, f, 0 if f == 0 else fingers_by_idx[idx]) for idx, (s, f) in enumerate(combo))
     return _GuitarPose(notes_pose=poses, anchor_fret=float(min_f), span=span)
 
 
@@ -127,7 +129,10 @@ def _chord_poses(
     if any(not opts for opts in per_note_opts):
         return [
             _pose_from_note_tuples(
-                [_single_note_poses(m, effective_open_midi)[0].notes_pose[0] for m in sounding_midis]
+                [
+                    _single_note_poses(m, effective_open_midi)[0].notes_pose[0]
+                    for m in sounding_midis
+                ]
             )
         ]
 
@@ -236,11 +241,7 @@ def annotate_fretted_fingering(
         effective_open = tuple(m + capo_fret for m in open_strings)
         states_per_step: list[list[_GuitarPose]] = []
         for el, sounding_midis in zip(elements, sounding_events, strict=True):
-            locked = (
-                _extract_locked_tab_poses(el, len(effective_open))
-                if allow_locked
-                else None
-            )
+            locked = _extract_locked_tab_poses(el, len(effective_open)) if allow_locked else None
             if locked is not None:
                 states_per_step.append(locked)
             elif isinstance(el, music21.note.Note):
@@ -251,7 +252,10 @@ def annotate_fretted_fingering(
 
     if capo_override == "auto":
         lowest_open = min(open_strings)
-        candidates = [0, *(c for c in range(1, _AUTO_CAPO_MAX + 1) if min_sounding >= lowest_open + c)]
+        candidates = [
+            0,
+            *(c for c in range(1, _AUTO_CAPO_MAX + 1) if min_sounding >= lowest_open + c),
+        ]
         best_capo = 0
         best_poses: list[_GuitarPose] = []
         best_score = float("inf")

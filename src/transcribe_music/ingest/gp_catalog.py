@@ -62,7 +62,8 @@ def _has_gp_sources(gp_dir: Path) -> bool:
     for p in gp_dir.iterdir():
         name_l = p.name.lower()
         if p.is_file() and (
-            name_l.endswith((".tar.gz", ".tgz", ".zip")) or p.suffix.lower() in GP_CATALOG_EXTENSIONS
+            name_l.endswith((".tar.gz", ".tgz", ".zip"))
+            or p.suffix.lower() in GP_CATALOG_EXTENSIONS
         ):
             return True
         if p.is_dir():
@@ -133,7 +134,9 @@ def _make_gp_row(
     return (json.dumps(parts), ext, artist, genre, title, search_text)
 
 
-def _collect_gp_entries(target_dir: Path) -> list[tuple[str, str, str | None, str | None, str, str]]:
+def _collect_gp_entries(
+    target_dir: Path,
+) -> list[tuple[str, str, str | None, str | None, str, str]]:
     """Scan local files, `.tar.gz`, and `.zip` archives inside `target_dir` for GP scores."""
     rows: list[tuple[str, str, str | None, str | None, str, str]] = []
     base_resolved = target_dir.resolve()

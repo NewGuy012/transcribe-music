@@ -133,7 +133,13 @@ result = convert_music(
     instrument=Instrument.CELLO,
     output_path="out/haydn_cello.musicxml",
 )
-print(result.musicxml_path, result.selected_part, result.note_count, result.chord_count, result.fingering_count)
+print(
+    result.musicxml_path,
+    result.selected_part,
+    result.note_count,
+    result.chord_count,
+    result.fingering_count,
+)
 ```
 
 ## Architecture & Development

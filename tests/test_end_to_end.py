@@ -155,7 +155,25 @@ def test_end_to_end_guitar_staff_modes_and_cli(
     assert "D2-A2-D3-G3-B3-E4" in capsys.readouterr().out
 
     nocache_out = tmp_path / "nocache.musicxml"
-    assert main(["convert", str(tab_path), "-i", "guitar", "--guitar-staff", "both", "--recompute-tab", "--no-cache", "--cache-dir", str(cache_dir), "-o", str(nocache_out)]) == 0
+    assert (
+        main(
+            [
+                "convert",
+                str(tab_path),
+                "-i",
+                "guitar",
+                "--guitar-staff",
+                "both",
+                "--recompute-tab",
+                "--no-cache",
+                "--cache-dir",
+                str(cache_dir),
+                "-o",
+                str(nocache_out),
+            ]
+        )
+        == 0
+    )
     assert ET.parse(nocache_out).findtext(".//attributes/staves") == "2"
 
     assert main(["cache", "list", "--cache-dir", str(cache_dir)]) == 0
@@ -200,11 +218,14 @@ def test_end_to_end_viola_bass_mxl_transpose_and_pipeline_features(
     assert bass_root.findtext(".//attributes/clef[@number='1']/sign") == "F"
     assert bass_root.findtext(".//attributes/clef[@number='1']/clef-octave-change") == "-1"
     assert bass_root.findtext(".//attributes/staff-details[@number='2']/staff-lines") == "4"
-    assert next(
-        n.findtext("notations/technical/string")
-        for n in bass_root.findall(".//note")
-        if n.findtext("staff") == "2"
-    ) == "4"
+    assert (
+        next(
+            n.findtext("notations/technical/string")
+            for n in bass_root.findall(".//note")
+            if n.findtext("staff") == "2"
+        )
+        == "4"
+    )
 
     # Viola + --measures + --key transposition from C major to G major
     src_xml = tmp_path / "viola_src.musicxml"
@@ -226,7 +247,10 @@ def test_end_to_end_viola_bass_mxl_transpose_and_pipeline_features(
     )
     assert res_vla.measure_count == 1 and res_vla.note_count == 4
     vla_root = ET.parse(vla_out).getroot()
-    assert (vla_root.findtext(".//measure[1]/attributes/clef/sign"), vla_root.findtext(".//measure[1]/attributes/clef/line")) == ("C", "3")
+    assert (
+        vla_root.findtext(".//measure[1]/attributes/clef/sign"),
+        vla_root.findtext(".//measure[1]/attributes/clef/line"),
+    ) == ("C", "3")
     assert vla_root.findtext(".//measure[1]/attributes/key/fifths") == "1"
     assert [n.findtext("pitch/step") for n in vla_root.findall(".//note")] == ["D", "E", "F", "G"]
 
@@ -243,11 +267,26 @@ def test_end_to_end_viola_bass_mxl_transpose_and_pipeline_features(
     music21.stream.Score([p_mc]).write("musicxml", fp=str(midclef_xml))
 
     tab_mc = tmp_path / "midclef_tab.musicxml"
-    convert_music(midclef_xml, Instrument.GUITAR, output_path=tab_mc, config=TranscriptionConfig(instrument=Instrument.GUITAR, guitar_staff=GuitarStaffMode.TAB, use_cache=False))
+    convert_music(
+        midclef_xml,
+        Instrument.GUITAR,
+        output_path=tab_mc,
+        config=TranscriptionConfig(
+            instrument=Instrument.GUITAR, guitar_staff=GuitarStaffMode.TAB, use_cache=False
+        ),
+    )
     assert not ET.parse(tab_mc).findall(".//measure[@number='2']/attributes/clef")
     both_mc = tmp_path / "midclef_both.musicxml"
-    convert_music(midclef_xml, Instrument.GUITAR, output_path=both_mc, config=TranscriptionConfig(instrument=Instrument.GUITAR, guitar_staff=GuitarStaffMode.BOTH, use_cache=False))
-    assert ET.parse(both_mc).find(".//measure[@number='2']/attributes/clef").attrib.get("number") == "1"
+    convert_music(
+        midclef_xml,
+        Instrument.GUITAR,
+        output_path=both_mc,
+        config=TranscriptionConfig(
+            instrument=Instrument.GUITAR, guitar_staff=GuitarStaffMode.BOTH, use_cache=False
+        ),
+    )
+    clef_el = ET.parse(both_mc).find(".//measure[@number='2']/attributes/clef")
+    assert clef_el is not None and clef_el.attrib.get("number") == "1"
 
     # Guitar --tuning drop-d + --capo auto + --transpose 2 on GP5 recomputes TAB cleanly
     gp5_in = write_gp5_file(tmp_path / "capo_study.gp5", notes=((5, 0), (5, 2), (4, 0), (3, 0)))
@@ -257,7 +296,11 @@ def test_end_to_end_viola_bass_mxl_transpose_and_pipeline_features(
         Instrument.GUITAR,
         output_path=gtr_out,
         config=TranscriptionConfig(
-            instrument=Instrument.GUITAR, tuning="drop-d", capo="auto", transpose_semitones=2, use_cache=False
+            instrument=Instrument.GUITAR,
+            tuning="drop-d",
+            capo="auto",
+            transpose_semitones=2,
+            use_cache=False,
         ),
     )
     assert res_gtr.selected_capo is not None
@@ -295,7 +338,36 @@ def test_cli_v030_flags_json_and_staff_mode(
 
     stub_musescore_render(monkeypatch)
     out_mxl = tmp_path / "cli_v03.mxl"
-    assert main(["convert", str(gp5_in), "-i", "guitar", "--staff-mode", "both", "--tuning", "drop-d", "--capo", "auto", "--chord-window", "bar", "--measures", "1", "--key", "D", "--fit-range", "--render", "pdf", "--json", "--no-cache", "-o", str(out_mxl)]) == 0
+    assert (
+        main(
+            [
+                "convert",
+                str(gp5_in),
+                "-i",
+                "guitar",
+                "--staff-mode",
+                "both",
+                "--tuning",
+                "drop-d",
+                "--capo",
+                "auto",
+                "--chord-window",
+                "bar",
+                "--measures",
+                "1",
+                "--key",
+                "D",
+                "--fit-range",
+                "--render",
+                "pdf",
+                "--json",
+                "--no-cache",
+                "-o",
+                str(out_mxl),
+            ]
+        )
+        == 0
+    )
     conv_payload = json.loads(capsys.readouterr().out)
     assert conv_payload["musicxml_path"] == str(out_mxl)
     assert conv_payload["rendered_path"] == str(out_mxl.with_suffix(".pdf"))

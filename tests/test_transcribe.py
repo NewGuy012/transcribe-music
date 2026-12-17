@@ -7,6 +7,7 @@ import copy
 import subprocess
 import xml.etree.ElementTree as ET
 import zipfile
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -113,7 +114,10 @@ def test_digital_formats_bridges_and_errors(
         )
     assert load_digital_score(capx_path).backend == "capella_xml"
 
-    for stub_name, msg in (("sheet.pdf", "got PDF"), ("unknown.xyz", "Unsupported digital score format")):
+    for stub_name, msg in (
+        ("sheet.pdf", "got PDF"),
+        ("unknown.xyz", "Unsupported digital score format"),
+    ):
         stub = tmp_path / stub_name
         stub.write_bytes(b"stub")
         with pytest.raises(ValueError, match=msg):
@@ -137,7 +141,9 @@ def test_digital_formats_bridges_and_errors(
     with pytest.raises(ValueError, match="Unsafe archive member path"):
         load_digital_score(trav_mxl)
 
-    xxe_payload = '<!DOCTYPE score-partwise [<!ENTITY boom "x">]><score-partwise>&boom;</score-partwise>'
+    xxe_payload = (
+        '<!DOCTYPE score-partwise [<!ENTITY boom "x">]><score-partwise>&boom;</score-partwise>'
+    )
     xxe_xml = tmp_path / "xxe.musicxml"
     xxe_xml.write_text(xxe_payload, encoding="utf-8")
     with pytest.raises(ValueError, match="Unsafe XML entity"):
@@ -205,10 +211,16 @@ def test_digital_formats_bridges_and_errors(
 
     real_import = builtins.__import__
 
-    def _block_extras(name: str, *args: object, **kwargs: object) -> object:
+    def _block_extras(
+        name: str,
+        globals: Mapping[str, object] | None = None,
+        locals: Mapping[str, object] | None = None,
+        fromlist: Sequence[str] | None = (),
+        level: int = 0,
+    ) -> object:
         if name.startswith("guitarpro"):
             raise ImportError(f"No module named {name!r}")
-        return real_import(name, *args, **kwargs)
+        return real_import(name, globals, locals, fromlist, level)
 
     gp5_stub = tmp_path / "missing_extra.gp5"
     gp5_stub.write_bytes(b"stub")
@@ -224,7 +236,9 @@ def test_part_selection_piano_midi_split_and_guitar_adaptation(tmp_path: Path) -
     with pytest.raises(ValueError, match="Available parts"):
         select_and_adapt_parts(concerto, Instrument.CELLO, part_selector="nonexistent")
 
-    raw_midi = make_part_score(*make_notes(("C3", "E4", "G3", "C5")), instrument=music21.instrument.Piano())
+    raw_midi = make_part_score(
+        *make_notes(("C3", "E4", "G3", "C5")), instrument=music21.instrument.Piano()
+    )
     mid_path = tmp_path / "piano_single.mid"
     raw_midi.write("midi", fp=str(mid_path))
 
@@ -247,14 +261,22 @@ def test_part_selection_piano_midi_split_and_guitar_adaptation(tmp_path: Path) -
         part.makeMeasures(inPlace=True)
         gtr_score.insert(0, part)
 
-    assert "Lead Guitar" in select_and_adapt_parts(gtr_score, Instrument.GUITAR, is_sounding_pitch_source=True).selected_part
-    assert "Rhythm Guitar" in select_and_adapt_parts(gtr_score, Instrument.GUITAR, part_selector="rhythm", is_sounding_pitch_source=True).selected_part
+    assert (
+        "Lead Guitar"
+        in select_and_adapt_parts(
+            gtr_score, Instrument.GUITAR, is_sounding_pitch_source=True
+        ).selected_part
+    )
+    assert (
+        "Rhythm Guitar"
+        in select_and_adapt_parts(
+            gtr_score, Instrument.GUITAR, part_selector="rhythm", is_sounding_pitch_source=True
+        ).selected_part
+    )
 
     # Cello MIDI auto-clef switching: Bass -> Tenor -> Bass hysteresis on sounding pitch; MusicXML untouched
     cel_s = make_part_score(
-        *make_notes(
-            ("C2", "G2", "C3", "E3", "G3", "B3", "D4", "A4", "D3", "E3", "F#3", "G3")
-        ),
+        *make_notes(("C2", "G2", "C3", "E3", "G3", "B3", "D4", "A4", "D3", "E3", "F#3", "G3")),
         instrument=music21.instrument.Violoncello(),
         measured=True,
     )
@@ -262,7 +284,9 @@ def test_part_selection_piano_midi_split_and_guitar_adaptation(tmp_path: Path) -
     cel_s.write("midi", fp=str(cel_mid_path))
     cel_loaded = load_digital_score(cel_mid_path)
     cel_sel = select_and_adapt_parts(
-        cel_loaded.score, Instrument.CELLO, is_sounding_pitch_source=cel_loaded.is_sounding_pitch_source
+        cel_loaded.score,
+        Instrument.CELLO,
+        is_sounding_pitch_source=cel_loaded.is_sounding_pitch_source,
     )
     assert [
         (m.number, type(c).__name__)
@@ -270,11 +294,16 @@ def test_part_selection_piano_midi_split_and_guitar_adaptation(tmp_path: Path) -
         for c in m.getElementsByClass(music21.clef.Clef)
     ] == [(1, "BassClef"), (2, "TenorClef"), (3, "BassClef")]
 
-    authored_s = make_part_score(*make_notes(("A4", "B4", "C5", "D5")), clef=music21.clef.TrebleClef(), measured=True)
-    authored_sel = select_and_adapt_parts(authored_s, Instrument.CELLO, is_sounding_pitch_source=False)
-    assert [type(c).__name__ for c in authored_sel.score.parts[0].recurse().getElementsByClass(music21.clef.Clef)] == [
-        "TrebleClef"
-    ]
+    authored_s = make_part_score(
+        *make_notes(("A4", "B4", "C5", "D5")), clef=music21.clef.TrebleClef(), measured=True
+    )
+    authored_sel = select_and_adapt_parts(
+        authored_s, Instrument.CELLO, is_sounding_pitch_source=False
+    )
+    assert [
+        type(c).__name__
+        for c in authored_sel.score.parts[0].recurse().getElementsByClass(music21.clef.Clef)
+    ] == ["TrebleClef"]
 
     # Bass and Viola part auto-selection (skipping Bassoon/Flute distractors)
     band_s = music21.stream.Score()
@@ -290,8 +319,18 @@ def test_part_selection_piano_midi_split_and_guitar_adaptation(tmp_path: Path) -
             pt.append(n)
         pt.makeMeasures(inPlace=True)
         band_s.insert(0, pt)
-    assert "Electric Bass" in select_and_adapt_parts(band_s, Instrument.BASS, is_sounding_pitch_source=True).selected_part
-    assert "Solo Viola" in select_and_adapt_parts(band_s, Instrument.VIOLA, is_sounding_pitch_source=True).selected_part
+    assert (
+        "Electric Bass"
+        in select_and_adapt_parts(
+            band_s, Instrument.BASS, is_sounding_pitch_source=True
+        ).selected_part
+    )
+    assert (
+        "Solo Viola"
+        in select_and_adapt_parts(
+            band_s, Instrument.VIOLA, is_sounding_pitch_source=True
+        ).selected_part
+    )
 
     # Word-boundary & false-positive checks prevent cross-instrument mismatches
     for p_name, inst_target in (
@@ -324,7 +363,9 @@ def test_part_selection_piano_midi_split_and_guitar_adaptation(tmp_path: Path) -
 
 
 def test_tuning_key_measure_slice_and_range_fit() -> None:
-    assert format_tuning_label(parse_tuning_spec("drop-d", Instrument.GUITAR)) == "D2-A2-D3-G3-B3-E4"
+    assert (
+        format_tuning_label(parse_tuning_spec("drop-d", Instrument.GUITAR)) == "D2-A2-D3-G3-B3-E4"
+    )
     assert format_tuning_label(parse_tuning_spec("eb", Instrument.GUITAR)).startswith("Eb2-")
     assert format_tuning_label(parse_tuning_spec("5-string", Instrument.BASS)) == "B0-E1-A1-D2-G2"
     assert parse_tuning_spec("D2 A2 D3 G3 A3 D4", Instrument.GUITAR) == (62, 57, 55, 50, 45, 38)
@@ -361,9 +402,13 @@ def test_tuning_key_measure_slice_and_range_fit() -> None:
     s_sliced = slice_score_measures(s_src, 2, 2)
     solo_m = list(s_sliced.parts[1].getElementsByClass(music21.stream.Measure))
     assert [m.number for m in solo_m] == [2]
-    assert solo_m[0].getElementsByClass(music21.meter.TimeSignature).first().ratioString == "4/4"
-    assert solo_m[0].getElementsByClass(music21.key.KeySignature).first().sharps == 2
-    assert isinstance(solo_m[0].getElementsByClass(music21.clef.Clef).first(), music21.clef.TenorClef)
+    solo_ts = solo_m[0].getElementsByClass(music21.meter.TimeSignature).first()
+    solo_ks = solo_m[0].getElementsByClass(music21.key.KeySignature).first()
+    assert solo_ts is not None and solo_ts.ratioString == "4/4"
+    assert solo_ks is not None and solo_ks.sharps == 2
+    assert isinstance(
+        solo_m[0].getElementsByClass(music21.clef.Clef).first(), music21.clef.TenorClef
+    )
 
     s_pickup = music21.stream.Score()
     p_pk = music21.stream.Part()
@@ -378,23 +423,29 @@ def test_tuning_key_measure_slice_and_range_fit() -> None:
     pk_sliced = slice_score_measures(s_pickup, 1, 1)
     pk_bars = list(pk_sliced.parts[0].getElementsByClass(music21.stream.Measure))
     assert [m.number for m in pk_bars] == [1]
-    assert pk_bars[0].getElementsByClass(music21.key.KeySignature).first().sharps == 1
+    pk_ks = pk_bars[0].getElementsByClass(music21.key.KeySignature).first()
+    assert pk_ks is not None and pk_ks.sharps == 1
 
     # Range check warns on out-of-range notes and --fit-range shifts octaves to fit Violin
     low_vln = make_part_score(*make_notes(("G2", "A2", "B2", "D3")), measured=True)
     warn_only: list[str] = []
-    check_and_fit_range(copy.deepcopy(low_vln), Instrument.VIOLIN, fit_range=False, warnings=warn_only)
+    check_and_fit_range(
+        copy.deepcopy(low_vln), Instrument.VIOLIN, fit_range=False, warnings=warn_only
+    )
     assert any("4 note(s) outside Violin playable range" in w for w in warn_only)
 
     warn_fit: list[str] = []
     check_and_fit_range(low_vln, Instrument.VIOLIN, fit_range=True, warnings=warn_fit)
     assert any("Shifted Violin part +12 semitones" in w for w in warn_fit)
-    assert [n.pitch.nameWithOctave for n in low_vln.parts[0].recurse().notes] == ["G3", "A3", "B3", "D4"]
+    assert [n.pitch.nameWithOctave for n in low_vln.parts[0].recurse().notes] == [
+        "G3",
+        "A3",
+        "B3",
+        "D4",
+    ]
 
 
-def test_gp5_gpif_and_ascii_tab_parsers(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
+def test_gp5_gpif_and_ascii_tab_parsers(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     gp5_chord_path = write_gp5_file(
         tmp_path / "chord_order.gp5",
         chord_beats=(((1, 0), (2, 1), (3, 0), (4, 2), (5, 3)), ((6, 0),), ((6, 2),), ((6, 3),)),
@@ -416,7 +467,14 @@ def test_gp5_gpif_and_ascii_tab_parsers(
     gp5_xml = tmp_path / "gp5_effects.musicxml"
     export_musicxml(loaded_gp5.score, gp5_xml, Instrument.GUITAR)
     xml_txt = gp5_xml.read_text(encoding="utf-8")
-    for tag in ("<pull-off", "<glissando", "<bend-alter>2</bend-alter>", "<harmonic", "P.M.", "<repeat"):
+    for tag in (
+        "<pull-off",
+        "<glissando",
+        "<bend-alter>2</bend-alter>",
+        "<harmonic",
+        "P.M.",
+        "<repeat",
+    ):
         assert tag in xml_txt
 
     monkeypatch.setattr("transcribe_music.score_utils.find_musescore_executable", lambda: None)
@@ -430,13 +488,13 @@ def test_gp5_gpif_and_ascii_tab_parsers(
     assert "<hammer-on" in gp_txt and "<bend-alter>2</bend-alter>" in gp_txt
 
     # Expat DTD/entity rejection holds for UTF-16 and >4 KiB comment-padded payloads
-    for name, kw in (
-        ("evil.gp", {"doctype": "<!DOCTYPE foo>"}),
-        ("evil_utf16.gp", {"doctype": "<!DOCTYPE foo>", "encoding": "utf-16"}),
-        ("evil_pad.gp", {"doctype": f"<!-- {'x' * 5000} --><!DOCTYPE foo>"}),
+    for name, doctype, encoding in (
+        ("evil.gp", "<!DOCTYPE foo>", "utf-8"),
+        ("evil_utf16.gp", "<!DOCTYPE foo>", "utf-16"),
+        ("evil_pad.gp", f"<!-- {'x' * 5000} --><!DOCTYPE foo>", "utf-8"),
     ):
         with pytest.raises(ValueError, match="Unsafe XML DTD"):
-            load_digital_score(write_gpif_file(tmp_path / name, **kw))
+            load_digital_score(write_gpif_file(tmp_path / name, doctype=doctype, encoding=encoding))
 
     bad_gp = tmp_path / "legacy_container.gp"
     bad_gp.write_bytes(b"not a zip")
@@ -473,7 +531,11 @@ def test_gp5_gpif_and_ascii_tab_parsers(
     tab_metrics, tab_warns = export_musicxml(loaded_tab.score, tab_xml, Instrument.GUITAR)
     assert not tab_warns and tab_metrics.note_count == 10
     tab_txt = tab_xml.read_text(encoding="utf-8")
-    assert "<hammer-on" in tab_txt and "<glissando" in tab_txt and "<bend-alter>2</bend-alter>" in tab_txt
+    assert (
+        "<hammer-on" in tab_txt
+        and "<glissando" in tab_txt
+        and "<bend-alter>2</bend-alter>" in tab_txt
+    )
 
     clamped_tab = write_ascii_tab_file(
         tmp_path / "clamped.tab",
@@ -492,9 +554,13 @@ def test_pdf_omr_audiveris_and_guitar_tab_guard(
 ) -> None:
     pdf_path = write_pdf_file(tmp_path / "two_page.pdf", labels=("Page 1",))
 
-    monkeypatch.setattr("transcribe_music.transcribe.omr_pdf._find_audiveris_executable", lambda: None)
+    monkeypatch.setattr(
+        "transcribe_music.transcribe.omr_pdf._find_audiveris_executable", lambda: None
+    )
     with pytest.raises(RuntimeError, match="Audiveris"):
-        run_pdf_omr(pdf_path, tmp_path / "w_err", Instrument.CELLO, omr_backend=OmrBackend.AUDIVERIS)
+        run_pdf_omr(
+            pdf_path, tmp_path / "w_err", Instrument.CELLO, omr_backend=OmrBackend.AUDIVERIS
+        )
 
     def _fake_audiveris_run(cmd: list[str], **_kwargs: object) -> SimpleNamespace:
         out_dir = Path(cmd[cmd.index("-output") + 1]) / pdf_path.stem
@@ -520,7 +586,9 @@ def test_pdf_omr_audiveris_and_guitar_tab_guard(
         lambda: "/usr/local/bin/audiveris",
     )
     monkeypatch.setattr("subprocess.run", _fake_audiveris_run)
-    aud_score, aud_backend, aud_warnings = run_pdf_omr(pdf_path, tmp_path / "w_aud", Instrument.CELLO)
+    aud_score, aud_backend, aud_warnings = run_pdf_omr(
+        pdf_path, tmp_path / "w_aud", Instrument.CELLO
+    )
     assert aud_backend == "audiveris" and not aud_warnings
     assert any(
         isinstance(c, music21.clef.TenorClef)
@@ -563,9 +631,7 @@ def test_pdf_omr_audiveris_and_guitar_tab_guard(
     assert any("TAB or unrecognized staves" in w for w in tab_only_warns)
 
 
-def test_pdf_omr_overfull_measure_recovery(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
+def test_pdf_omr_overfull_measure_recovery(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     # 8-beat merged OMR bar in 4/4 (plus bar-crossing tied note) recovers under repair_overflows=True
     s_over = music21.stream.Score()
     p_over = music21.stream.Part()

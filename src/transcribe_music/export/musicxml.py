@@ -8,6 +8,7 @@ import math
 import re
 import xml.etree.ElementTree as ET
 import zipfile
+from collections.abc import Sequence
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
@@ -67,7 +68,9 @@ def _is_unexportable_element(el: object) -> bool:
     )
 
 
-def _is_playable_or_rest(el: object) -> TypeGuard[music21.note.GeneralNote]:
+def _is_playable_or_rest(
+    el: object,
+) -> TypeGuard[music21.note.Note | music21.chord.Chord | music21.note.Rest]:
     return isinstance(el, music21.note.Rest) or is_playable_note(el)
 
 
@@ -262,7 +265,7 @@ def _split_overfull_measure(
         new_bars[b_idx].insert(off - b_idx * bar_ql, el)
 
     voices = list(m.getElementsByClass(music21.stream.Voice))
-    sources: list[tuple[str | None, music21.stream.Stream]] = (
+    sources: Sequence[tuple[int | str | None, music21.stream.Stream]] = (
         [(v.id, v) for v in voices] if voices else [(None, m)]
     )
 
@@ -288,11 +291,11 @@ def _split_overfull_measure(
         for el in raw_items:
             off = max(Fraction(0, 1), to_frac(el.offset))
             st.remove(el)
-            if isinstance(el, music21.note.Rest) and not el.duration.isGrace:
-                continue
             if el.duration.isGrace:
                 b_idx = min(n_bars - 1, int(off // bar_ql))
                 targets[b_idx].insert(off - b_idx * bar_ql, el)
+                continue
+            if isinstance(el, music21.note.Rest):
                 continue
             if off >= total_limit:
                 continue
@@ -326,12 +329,16 @@ def _split_overfull_measure(
                     seg = _clone_tie_segment(el, seg_dur)
                 if prev_seg is not None:
                     mark_tie(prev_seg, seg)
-                _insert_stream_non_overlapping(targets[b_idx], local_off, seg, placed_per_bar[b_idx])
+                _insert_stream_non_overlapping(
+                    targets[b_idx], local_off, seg, placed_per_bar[b_idx]
+                )
                 prev_seg = seg
                 cur = seg_end
             if prev_seg is not None and orig_tie_type in ("start", "continue"):
                 prev_seg.tie = music21.tie.Tie(
-                    "continue" if prev_seg.tie is not None and prev_seg.tie.type == "stop" else "start"
+                    "continue"
+                    if prev_seg.tie is not None and prev_seg.tie.type == "stop"
+                    else "start"
                 )
 
         for tgt in targets:
@@ -403,7 +410,28 @@ _CATALOG_PREFIX_RE = re.compile(
     re.IGNORECASE,
 )
 _TITLE_MINOR_WORDS = frozenset(
-    {"a", "an", "and", "as", "at", "by", "de", "des", "du", "en", "for", "from", "in", "of", "on", "or", "the", "to", "van", "von"}
+    {
+        "a",
+        "an",
+        "and",
+        "as",
+        "at",
+        "by",
+        "de",
+        "des",
+        "du",
+        "en",
+        "for",
+        "from",
+        "in",
+        "of",
+        "on",
+        "or",
+        "the",
+        "to",
+        "van",
+        "von",
+    }
 )
 
 
@@ -438,7 +466,9 @@ def format_score_title(raw: str) -> str:
         elif 0 < idx < last_idx and low in _TITLE_MINOR_WORDS:
             formatted.append(low)
         else:
-            formatted.append(tok[0].upper() + tok[1:].lower() if tok.isalpha() else tok.capitalize())
+            formatted.append(
+                tok[0].upper() + tok[1:].lower() if tok.isalpha() else tok.capitalize()
+            )
     return " ".join(formatted)
 
 
@@ -454,17 +484,19 @@ def normalize_score_structure(
     """Ensure parts have valid instrument metadata, clefs, time signatures, and complete measures."""
     spec = INSTRUMENT_SPECS[instrument]
 
-    if score.metadata is None:
-        score.metadata = music21.metadata.Metadata()
+    meta = score.metadata
+    if meta is None:
+        meta = music21.metadata.Metadata()
+        score.metadata = meta
     if title and title.strip():
         clean_title = title.strip()
-        score.metadata.title = clean_title
-        score.metadata.movementName = clean_title
+        meta.title = clean_title
+        meta.movementName = clean_title
     if composer and composer.strip():
-        score.metadata.composer = composer.strip()
+        meta.composer = composer.strip()
 
     if not list(score.parts):
-        score, _ = coerce_to_score(score, default_title=score.metadata.title or title, ensure_part=True)
+        score, _ = coerce_to_score(score, default_title=meta.title or title, ensure_part=True)
     parts = list(score.parts)
 
     for idx, part in enumerate(parts):
@@ -492,9 +524,11 @@ def normalize_score_structure(
             first_m = measures[0]
             first_clef = first_m.getElementsByClass(music21.clef.Clef).first()
             force_clef = (
-                instrument == Instrument.GUITAR and not isinstance(first_clef, music21.clef.Treble8vbClef)
+                instrument == Instrument.GUITAR
+                and not isinstance(first_clef, music21.clef.Treble8vbClef)
             ) or (
-                instrument == Instrument.BASS and not isinstance(first_clef, music21.clef.Bass8vbClef)
+                instrument == Instrument.BASS
+                and not isinstance(first_clef, music21.clef.Bass8vbClef)
             )
             replace_or_insert_initial_clef(
                 part, make_clef(spec.clef_mode, idx), force_replace=force_clef
@@ -599,13 +633,44 @@ def _normalize_power_chord_harmonies(root: ET.Element) -> bool:
 _ATTR_TAG_ORDER: dict[str, int] = {
     tag: idx
     for idx, tag in enumerate(
-        ("divisions", "key", "time", "staves", "part-symbol", "instruments", "clef", "staff-details", "transpose", "directive", "measure-style")
+        (
+            "divisions",
+            "key",
+            "time",
+            "staves",
+            "part-symbol",
+            "instruments",
+            "clef",
+            "staff-details",
+            "transpose",
+            "directive",
+            "measure-style",
+        )
     )
 }
 _NOTE_TAG_ORDER: dict[str, int] = {
     tag: idx
     for idx, tag in enumerate(
-        ("grace", "chord", "pitch", "duration", "tie", "instrument", "voice", "type", "dot", "accidental", "time-modification", "stem", "notehead", "notehead-text", "staff", "beam", "notations", "lyric")
+        (
+            "grace",
+            "chord",
+            "pitch",
+            "duration",
+            "tie",
+            "instrument",
+            "voice",
+            "type",
+            "dot",
+            "accidental",
+            "time-modification",
+            "stem",
+            "notehead",
+            "notehead-text",
+            "staff",
+            "beam",
+            "notations",
+            "lyric",
+        )
     )
 } | {"unpitched": 2, "rest": 2}
 
@@ -675,9 +740,7 @@ def _apply_multivoice_fingering_placement(root: ET.Element) -> bool:
     """Set placement='above' on Voice 1 fingerings and 'below' on Voice 2+ on multi-voice Staff 1."""
     changed = False
     for measure in root.findall(".//measure"):
-        staff1_notes = [
-            n for n in measure.findall("note") if (n.findtext("staff") or "1") == "1"
-        ]
+        staff1_notes = [n for n in measure.findall("note") if (n.findtext("staff") or "1") == "1"]
         voices = {v for n in staff1_notes if (v := n.findtext("voice"))}
         if len(voices) < 2:
             continue
@@ -972,16 +1035,15 @@ def _postprocess_and_validate_xml(
     if parts:
         _validate_part_measures(parts)
 
-    has_linked_tab_staff = (
-        len(parts) == 1
-        and any(c.findtext("sign") == "TAB" for c in parts[0].findall("./measure[1]/attributes/clef[@number='2']"))
+    has_linked_tab_staff = len(parts) == 1 and any(
+        c.findtext("sign") == "TAB"
+        for c in parts[0].findall("./measure[1]/attributes/clef[@number='2']")
     )
     measure_count = len(parts[0].findall("measure")) if parts else len(xml_measures)
     note_count = sum(
         1
         for n in xml_notes
-        if n.find("rest") is None
-        and not (has_linked_tab_staff and n.findtext("staff") == "2")
+        if n.find("rest") is None and not (has_linked_tab_staff and n.findtext("staff") == "2")
     )
     return ExportMetrics(
         measure_count=measure_count,

@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import sqlite3
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -16,7 +16,7 @@ def open_sqlite(
     *,
     read_only: bool = False,
     wal: bool = False,
-) -> Iterator[sqlite3.Connection]:
+) -> Generator[sqlite3.Connection]:
     """Open a SQLite connection with transaction handling and guaranteed close."""
     if read_only:
         con = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True, timeout=10.0)
@@ -33,7 +33,7 @@ def open_sqlite(
 
 
 @contextmanager
-def atomic_sqlite(db_path: Path) -> Iterator[sqlite3.Connection]:
+def atomic_sqlite(db_path: Path) -> Generator[sqlite3.Connection]:
     """Build a fresh SQLite DB in a secure temp file and atomically replace `db_path`."""
     db_path = Path(db_path)
     db_path.parent.mkdir(parents=True, exist_ok=True)

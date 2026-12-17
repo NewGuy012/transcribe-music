@@ -131,11 +131,22 @@ def _resolve_key_context(
     ks_events.sort(key=lambda item: item[0])
 
     first_ks = ks_events[0][1] if ks_events else None
-    resolved_key = resolve_initial_key(ref_score, first_ks) if (not ks_events or need_roman_key) else None
+    resolved_key = (
+        resolve_initial_key(ref_score, first_ks) if (not ks_events or need_roman_key) else None
+    )
     if not ks_events:
-        return [], (int(resolved_key.sharps) if resolved_key is not None else 0), resolved_key
+        sharps = (
+            int(resolved_key.sharps)
+            if resolved_key is not None and resolved_key.sharps is not None
+            else 0
+        )
+        return [], sharps, resolved_key
     sig_timeline = [
-        (off, int(ks.sharps), ks if isinstance(ks, music21.key.Key) else None)
+        (
+            off,
+            int(ks.sharps) if ks.sharps is not None else 0,
+            ks if isinstance(ks, music21.key.Key) else None,
+        )
         for off, ks in ks_events
     ]
     return sig_timeline, sig_timeline[0][1], resolved_key if need_roman_key else None
@@ -182,9 +193,11 @@ def _build_chord_windows(
         measures = list(fallback_ref_part.getElementsByClass(music21.stream.Measure))
 
     if not measures:
-        step = {ChordWindowMode.BAR: 4.0, ChordWindowMode.HALF_BAR: 2.0, ChordWindowMode.BEAT: 1.0}.get(
-            window_mode, window_beats
-        )
+        step = {
+            ChordWindowMode.BAR: 4.0,
+            ChordWindowMode.HALF_BAR: 2.0,
+            ChordWindowMode.BEAT: 1.0,
+        }.get(window_mode, window_beats)
         return _chunk_span(0.0, total_beats, step) or [(0.0, total_beats)]
 
     windows: list[tuple[float, float]] = []
@@ -267,7 +280,9 @@ def _compute_symbolic_chroma_by_window(
                 continue
             row = raw_chroma[w]
             for midi_val in midis:
-                bass_weight = _BASS_REGISTER_WEIGHT if midi_val < _BASS_REGISTER_CUTOFF_MIDI else 1.0
+                bass_weight = (
+                    _BASS_REGISTER_WEIGHT if midi_val < _BASS_REGISTER_CUTOFF_MIDI else 1.0
+                )
                 row[midi_val % 12] += overlap * bass_weight
                 cur_low = lowest_midi[w]
                 if cur_low is None or midi_val < cur_low:
@@ -341,10 +356,7 @@ def _viterbi_chords(
     for t in range(n_win - 1, 0, -1):
         best_states[t - 1] = back[t - 1][best_states[t]]
 
-    return [
-        None if energies[t] < 1e-6 else templates[best_states[t]]
-        for t in range(n_win)
-    ]
+    return [None if energies[t] < 1e-6 else templates[best_states[t]] for t in range(n_win)]
 
 
 def _format_window_label(
@@ -394,7 +406,9 @@ def annotate_chords(
     for existing in existing_chords:
         if existing.activeSite is not None:
             existing.activeSite.remove(existing)
-    for existing_expr in list(target_part.recurse().getElementsByClass(music21.expressions.TextExpression)):
+    for existing_expr in list(
+        target_part.recurse().getElementsByClass(music21.expressions.TextExpression)
+    ):
         if existing_expr.editorial.get("roman_numeral") and existing_expr.activeSite is not None:
             existing_expr.activeSite.remove(existing_expr)
 
@@ -420,8 +434,7 @@ def annotate_chords(
     decoded = _viterbi_chords(chroma, bass_pcs=bass_pcs, templates=templates)
     measures = list(target_part.getElementsByClass(music21.stream.Measure))
     measure_has_notes = {
-        id(m): any(is_playable_note(el) for el in m.recurse().notes)
-        for m in measures
+        id(m): any(is_playable_note(el) for el in m.recurse().notes) for m in measures
     }
 
     last_symbol: str | None = None
@@ -447,7 +460,7 @@ def annotate_chords(
         try:
             cs = music21.harmony.ChordSymbol(label)
             cs.writeAsChord = False
-        except (music21.harmony.ChordSymbolException, ValueError):
+        except (music21.exceptions21.Music21Exception, ValueError):
             continue
 
         rn_expr: music21.expressions.TextExpression | None = None
@@ -466,7 +479,9 @@ def annotate_chords(
         if measures:
             while (
                 m_idx < n_measures
-                and float(measures[m_idx].offset) + float(measures[m_idx].duration.quarterLength) - 1e-6
+                and float(measures[m_idx].offset)
+                + float(measures[m_idx].duration.quarterLength)
+                - 1e-6
                 <= beat_offset
             ):
                 m_idx += 1

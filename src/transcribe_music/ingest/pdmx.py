@@ -28,8 +28,12 @@ logger = logging.getLogger(__name__)
 
 PDMX_ZENODO_RECORD_ID = "15571083"
 PDMX_CSV_URL = f"https://zenodo.org/api/records/{PDMX_ZENODO_RECORD_ID}/files/PDMX.csv/content"
-PDMX_MXL_TAR_URL = f"https://zenodo.org/api/records/{PDMX_ZENODO_RECORD_ID}/files/mxl.tar.gz/content"
-PDMX_MID_TAR_URL = f"https://zenodo.org/api/records/{PDMX_ZENODO_RECORD_ID}/files/mid.tar.gz/content"
+PDMX_MXL_TAR_URL = (
+    f"https://zenodo.org/api/records/{PDMX_ZENODO_RECORD_ID}/files/mxl.tar.gz/content"
+)
+PDMX_MID_TAR_URL = (
+    f"https://zenodo.org/api/records/{PDMX_ZENODO_RECORD_ID}/files/mid.tar.gz/content"
+)
 
 
 @dataclass(frozen=True)
@@ -318,7 +322,18 @@ def search_pdmx_catalog(
     )
 
     records: list[dict[str, Any]] = []
-    for mxl_rel, mid_rel, title, composer, genres, n_tracks, rating, is_best_unique, tracks, tags in rows:
+    for (
+        mxl_rel,
+        mid_rel,
+        title,
+        composer,
+        genres,
+        n_tracks,
+        rating,
+        is_best_unique,
+        tracks,
+        tags,
+    ) in rows:
         candidates: list[tuple[str, str | None, bool]] = []
         if want_mxl and mxl_rel:
             candidates.append((".mxl", str(mxl_rel), mxl_ready))
@@ -381,7 +396,9 @@ def extract_pdmx_member(pdmx_dir: Path | str, member_rel: str, dest: Path) -> Pa
 
     top_folder = clean_rel.split("/", 1)[0]
     if top_folder not in {"mxl", "mid"}:
-        raise ValueError(f"Unsupported PDMX archive folder for {clean_rel!r}: expected 'mxl' or 'mid'")
+        raise ValueError(
+            f"Unsupported PDMX archive folder for {clean_rel!r}: expected 'mxl' or 'mid'"
+        )
     tar_path = base_resolved / f"{top_folder}.tar.gz"
     if not tar_path.exists():
         flag = "--with-mxl" if top_folder == "mxl" else "--with-mid"

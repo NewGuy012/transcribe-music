@@ -257,7 +257,9 @@ class TranscriptionConfig:
                     raise ValueError(f"capo must be between 0 and 12, got {capo_val}")
                 object.__setattr__(self, "capo", capo_val)
 
-        if (self.tuning is not None or self.capo is not None) and self.instrument not in FRETTED_INSTRUMENTS:
+        if (
+            self.tuning is not None or self.capo is not None
+        ) and self.instrument not in FRETTED_INSTRUMENTS:
             raise ValueError(
                 f"tuning and capo are only supported for fretted instruments (guitar, bass), got {self.instrument.value}"
             )

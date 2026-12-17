@@ -101,7 +101,11 @@ def _resolve_export_title(
     if override_title:
         return override_title
     existing = score.metadata.title.strip() if score.metadata and score.metadata.title else ""
-    if existing and existing not in {input_path.name, input_path.stem} and not looks_like_raw_filename(existing):
+    if (
+        existing
+        and existing not in {input_path.name, input_path.stem}
+        and not looks_like_raw_filename(existing)
+    ):
         return existing
     return format_score_title(existing or input_path.stem)
 
@@ -131,14 +135,17 @@ def _apply_score_transposition(
             f"Source key is {src_label}; transposing to tonic {dst_label} preserving original mode intervals."
         )
 
+    d_oct = 4
     s_pitch = music21.pitch.Pitch(src_key.tonic.name, octave=4)
-    d_pitch = music21.pitch.Pitch(dst_key.tonic.name, octave=4)
+    d_pitch = music21.pitch.Pitch(dst_key.tonic.name, octave=d_oct)
     iv = music21.interval.Interval(s_pitch, d_pitch)
     while iv.semitones > 6:
-        d_pitch.octave -= 1
+        d_oct -= 1
+        d_pitch.octave = d_oct
         iv = music21.interval.Interval(s_pitch, d_pitch)
     while iv.semitones < -6:
-        d_pitch.octave += 1
+        d_oct += 1
+        d_pitch.octave = d_oct
         iv = music21.interval.Interval(s_pitch, d_pitch)
 
     had_ks = bool(list(score.recurse().getElementsByClass(music21.key.KeySignature)))
@@ -217,7 +224,9 @@ def _produce_enrich_and_export(
         elif cur_capo > 0:
             selected_capo = cur_capo
         if tuning_changed or capo_changed:
-            set_guitar_track_meta(part0, GuitarTrackMeta(open_string_midi=cur_open, capo_fret=cur_capo))
+            set_guitar_track_meta(
+                part0, GuitarTrackMeta(open_string_midi=cur_open, capo_fret=cur_capo)
+            )
 
     check_and_fit_range(score, cfg.instrument, fit_range=cfg.fit_range, warnings=warnings)
 

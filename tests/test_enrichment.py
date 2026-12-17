@@ -31,8 +31,18 @@ def test_chord_recognition_viterbi_and_ensemble_reference(tmp_path: Path) -> Non
     assert not warnings
     assert metrics.chord_count == 4
     root = ET.parse(out_xml).getroot()
-    assert [h.findtext("root/root-step") for h in root.findall(".//harmony")] == ["C", "A", "F", "G"]
-    assert [h.findtext("kind") for h in root.findall(".//harmony")] == ["major", "minor", "major", "major"]
+    assert [h.findtext("root/root-step") for h in root.findall(".//harmony")] == [
+        "C",
+        "A",
+        "F",
+        "G",
+    ]
+    assert [h.findtext("kind") for h in root.findall(".//harmony")] == [
+        "major",
+        "minor",
+        "major",
+        "major",
+    ]
 
     full_score = make_progression_score()
     solo = music21.stream.Part(id="Cello")
@@ -50,7 +60,12 @@ def test_chord_recognition_viterbi_and_ensemble_reference(tmp_path: Path) -> Non
     assert not solo_warnings
     assert solo_metrics.chord_count == 4
     solo_root = ET.parse(solo_xml).getroot()
-    assert [h.findtext("root/root-step") for h in solo_root.findall(".//harmony")] == ["C", "A", "F", "G"]
+    assert [h.findtext("root/root-step") for h in solo_root.findall(".//harmony")] == [
+        "C",
+        "A",
+        "F",
+        "G",
+    ]
     assert not solo_root.findall(".//harmony/offset")
 
     custom_m = music21.stream.Measure(number=1)
@@ -58,11 +73,16 @@ def test_chord_recognition_viterbi_and_ensemble_reference(tmp_path: Path) -> Non
     custom_m.insert(0.0, music21.note.Note("D3", quarterLength=4.0))
     custom = music21.stream.Score([music21.stream.Part([custom_m])])
     annotate_chords(custom, preserve_existing=True)
-    assert [s.figure for s in custom.recurse().getElementsByClass(music21.harmony.ChordSymbol)] == ["Dmaj7"]
+    assert [s.figure for s in custom.recurse().getElementsByClass(music21.harmony.ChordSymbol)] == [
+        "Dmaj7"
+    ]
 
 
 def _cli_convert(in_path: Path, out_path: Path, *extra: str) -> ET.Element:
-    assert main(["convert", str(in_path), "-i", "piano", "--no-cache", "-o", str(out_path), *extra]) == 0
+    assert (
+        main(["convert", str(in_path), "-i", "piano", "--no-cache", "-o", str(out_path), *extra])
+        == 0
+    )
     return ET.parse(out_path).getroot()
 
 
@@ -76,9 +96,12 @@ def test_chords_key_enharmonics_slash_inversions_window_and_roman_numerals(tmp_p
     flat_in = tmp_path / "flat_in.musicxml"
     s_flat.write("musicxml", fp=str(flat_in))
 
-    flat_root = _cli_convert(flat_in, tmp_path / "flat_out.musicxml", "--chord-window", "2.0", "--roman-numerals")
+    flat_root = _cli_convert(
+        flat_in, tmp_path / "flat_out.musicxml", "--chord-window", "2.0", "--roman-numerals"
+    )
     assert [
-        (h.findtext("root/root-step"), h.findtext("root/root-alter")) for h in flat_root.findall(".//harmony")
+        (h.findtext("root/root-step"), h.findtext("root/root-alter"))
+        for h in flat_root.findall(".//harmony")
     ] == [("C", None), ("D", "-1")]
     assert len(flat_root.findall(".//direction/direction-type/words")) == 2
 
@@ -89,7 +112,9 @@ def test_chords_key_enharmonics_slash_inversions_window_and_roman_numerals(tmp_p
         measured=True,
     )
     annotate_chords(s_sharp, window_beats=4.0)
-    assert [cs.figure for cs in s_sharp.recurse().getElementsByClass(music21.harmony.ChordSymbol)] == ["C#m"]
+    assert [
+        cs.figure for cs in s_sharp.recurse().getElementsByClass(music21.harmony.ChordSymbol)
+    ] == ["C#m"]
 
     # Slash-chord inversions: C -> Dm7/C -> G7/B -> C, plus --no-slash-chords omitting <bass>
     s_inv = make_part_score(
@@ -111,7 +136,12 @@ def test_chords_key_enharmonics_slash_inversions_window_and_roman_numerals(tmp_p
     assert [
         (h.findtext("root/root-step"), h.findtext("kind"), h.findtext("bass/bass-step"))
         for h in inv_root.findall(".//harmony")
-    ] == [("C", "major", None), ("D", "minor-seventh", "C"), ("G", "dominant", "B"), ("C", "major", None)]
+    ] == [
+        ("C", "major", None),
+        ("D", "minor-seventh", "C"),
+        ("G", "dominant", "B"),
+        ("C", "major", None),
+    ]
 
     inv_noslash_root = _cli_convert(
         inv_in, tmp_path / "inv_noslash.musicxml", "--chord-window", "4.0", "--no-slash-chords"
@@ -187,8 +217,10 @@ def test_meter_aligned_chord_windows_and_extended_qualities(tmp_path: Path) -> N
         measured=True,
     )
     annotate_chords(s_half, window_mode=ChordWindowMode.HALF_BAR)
-    m1_syms = s_half.parts[0].getElementsByClass(music21.stream.Measure)[0].getElementsByClass(
-        music21.harmony.ChordSymbol
+    m1_syms = (
+        s_half.parts[0]
+        .getElementsByClass(music21.stream.Measure)[0]
+        .getElementsByClass(music21.harmony.ChordSymbol)
     )
     assert [(round(float(h.offset), 2), h.figure) for h in m1_syms] == [(0.0, "C"), (2.0, "G")]
 
@@ -260,14 +292,18 @@ def test_piano_fingering_notes_and_chords(tmp_path: Path) -> None:
             for el in s_lh.parts[1].recurse().notes
         ]
 
-    assert _run_lh([music21.note.Note(p, quarterLength=1.0) for p in ("C3", "D3", "E3", "F3", "G3")]) == [
+    assert _run_lh(
+        [music21.note.Note(p, quarterLength=1.0) for p in ("C3", "D3", "E3", "F3", "G3")]
+    ) == [
         [5],
         [4],
         [3],
         [2],
         [1],
     ]
-    assert _run_lh([music21.note.Note(p, quarterLength=1.0) for p in ("G3", "F3", "E3", "D3", "C3")]) == [
+    assert _run_lh(
+        [music21.note.Note(p, quarterLength=1.0) for p in ("G3", "F3", "E3", "D3", "C3")]
+    ) == [
         [1],
         [2],
         [3],
@@ -332,7 +368,10 @@ def test_guitar_fingering_tab_locked_tuning_and_chords(tmp_path: Path) -> None:
 
     s_recomputed = copy.deepcopy(s_locked)
     apply_fingering_with_meta(s_locked, Instrument.GUITAR, preserve_existing_tab=True)
-    assert [extract_tab_tags(n) for n in s_locked.parts[0].recurse().notes] == [([6], [5]), ([6], [7])]
+    assert [extract_tab_tags(n) for n in s_locked.parts[0].recurse().notes] == [
+        ([6], [5]),
+        ([6], [7]),
+    ]
 
     apply_fingering_with_meta(s_recomputed, Instrument.GUITAR, preserve_existing_tab=False)
     assert [extract_tab_tags(n)[0][0] for n in s_recomputed.parts[0].recurse().notes] == [5, 5]
@@ -342,9 +381,14 @@ def test_guitar_fingering_tab_locked_tuning_and_chords(tmp_path: Path) -> None:
         *make_notes(("D3", "E7"), ql=2.0), clef=music21.clef.Treble8vbClef(), measured=True
     )
     s_drop.parts[0].atSoundingPitch = False
-    set_guitar_track_meta(s_drop.parts[0], GuitarTrackMeta(open_string_midi=(64, 59, 55, 50, 45, 38)))
+    set_guitar_track_meta(
+        s_drop.parts[0], GuitarTrackMeta(open_string_midi=(64, 59, 55, 50, 45, 38))
+    )
     apply_fingering_with_meta(s_drop, Instrument.GUITAR, preserve_existing_tab=False)
-    assert [extract_tab_tags(n) for n in s_drop.parts[0].recurse().notes] == [([6], [0]), ([1], [24])]
+    assert [extract_tab_tags(n) for n in s_drop.parts[0].recurse().notes] == [
+        ([6], [0]),
+        ([1], [24]),
+    ]
 
     # Power/sus/add9 chords + standard triads
     s_gc = make_part_score(
@@ -429,9 +473,7 @@ def test_guitar_fingering_tab_locked_tuning_and_chords(tmp_path: Path) -> None:
     assert s2_unison == [("2", "5"), ("1", "0")]
 
     s1_notes = [
-        n
-        for n in engr_root.findall(".//measure[@number='1']/note")
-        if n.findtext("staff") == "1"
+        n for n in engr_root.findall(".//measure[@number='1']/note") if n.findtext("staff") == "1"
     ]
     v1_fings = [
         f.get("placement")
@@ -475,7 +517,9 @@ def test_violin_and_cello_fingering_including_thumb_position(tmp_path: Path) -> 
     m_cel, w_cel = export_musicxml(s_cel, cel_xml, Instrument.CELLO)
     assert not w_cel and m_cel.fingering_count == 8
     root_cel = ET.parse(cel_xml).getroot()
-    assert all(f.text in {"0", "1", "2", "3", "4", "T"} for f in root_cel.findall(".//technical/fingering"))
+    assert all(
+        f.text in {"0", "1", "2", "3", "4", "T"} for f in root_cel.findall(".//technical/fingering")
+    )
     assert all(st.text in {"1", "2", "3", "4"} for st in root_cel.findall(".//technical/string"))
 
 
