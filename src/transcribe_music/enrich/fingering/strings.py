@@ -12,7 +12,11 @@ from transcribe_music.enrich.fingering.viterbi import (
     pick_unique_string_candidates,
     solve_viterbi,
 )
-from transcribe_music.models import BOWED_STRING_INSTRUMENTS, INSTRUMENT_SPECS, Instrument
+from transcribe_music.models import (
+    BOWED_STRING_INSTRUMENTS,
+    INSTRUMENT_SPECS,
+    Instrument,
+)
 from transcribe_music.score_utils import element_midis, prepare_playable_notes
 
 

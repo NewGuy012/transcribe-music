@@ -41,7 +41,10 @@ from transcribe_music.score_utils import (
 )
 from transcribe_music.storage.catalog import CatalogStore, compute_job_hash, hash_file
 from transcribe_music.transcribe.omr_pdf import run_pdf_omr
-from transcribe_music.transcribe.part_selector import check_and_fit_range, select_and_adapt_parts
+from transcribe_music.transcribe.part_selector import (
+    check_and_fit_range,
+    select_and_adapt_parts,
+)
 
 
 def _default_output_path(default_stem: str, instrument: Instrument, artifact_dir: Path) -> Path:
@@ -74,7 +77,7 @@ def _refine_initial_key_mode(
 
     try:
         analyzed = reference_score.analyze("key")
-    except Exception:  # non-fatal heuristic
+    except (music21.exceptions21.Music21Exception, ValueError, TypeError, ArithmeticError):
         return
     if (
         not isinstance(analyzed, music21.key.Key)
@@ -242,7 +245,7 @@ def _produce_enrich_and_export(
                 roman_numerals=cfg.roman_numerals,
                 window_mode=cfg.chord_window_mode,
             )
-        except Exception as exc:  # non-fatal fallback
+        except Exception as exc:  # noqa: BLE001 - non-fatal fallback
             warnings.append(f"Chord enrichment skipped safely: {exc}")
 
     if cfg.enrich_fingering:
@@ -261,7 +264,7 @@ def _produce_enrich_and_export(
             )
             if capo_from_solver is not None:
                 selected_capo = capo_from_solver
-        except Exception as exc:  # non-fatal fallback
+        except Exception as exc:  # noqa: BLE001 - non-fatal fallback
             warnings.append(f"Fingering enrichment skipped safely: {exc}")
 
     _refine_initial_key_mode(score, raw_score, is_midi=(backend == "midi"))

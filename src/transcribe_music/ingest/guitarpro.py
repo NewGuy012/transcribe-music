@@ -11,7 +11,11 @@ from pathlib import Path
 
 import music21
 
-from transcribe_music.ingest._io import MAX_MEMBER_BYTES, parse_safe_xml, read_bounded_zip_member
+from transcribe_music.ingest._io import (
+    MAX_MEMBER_BYTES,
+    parse_safe_xml,
+    read_bounded_zip_member,
+)
 from transcribe_music.models import INSTRUMENT_SPECS, Instrument
 from transcribe_music.score_utils import (
     GuitarTrackMeta,

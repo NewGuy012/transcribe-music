@@ -29,7 +29,12 @@ from transcribe_music.export.musicxml import export_musicxml
 from transcribe_music.ingest import _io as io_mod
 from transcribe_music.ingest import digital as digital_mod
 from transcribe_music.ingest.digital import inspect_digital_score, load_digital_score
-from transcribe_music.models import Instrument, OmrBackend, PartInfo, TranscriptionConfig
+from transcribe_music.models import (
+    Instrument,
+    OmrBackend,
+    PartInfo,
+    TranscriptionConfig,
+)
 from transcribe_music.pipeline import convert_music
 from transcribe_music.score_utils import (
     extract_tab_tags,

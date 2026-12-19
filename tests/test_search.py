@@ -329,7 +329,9 @@ def test_cli_search_and_http_redirect_security_guards(
     closed_flags: list[bool] = []
 
     class _TrackedResp(io.BytesIO):
-        headers: dict[str, str] = {}
+        def __init__(self, initial_bytes: bytes) -> None:
+            super().__init__(initial_bytes)
+            self.headers: dict[str, str] = {}
 
         def geturl(self) -> str:
             return "http://downgraded.example.com/score.mxl"

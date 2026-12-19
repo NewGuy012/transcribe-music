@@ -37,4 +37,4 @@ addopts = "-q"
 line-length = 100
 
 [tool.ruff.lint]
-select = ["E4", "E7", "E9", "F", "I", "B", "UP", "C4", "PIE", "RUF100"]
+select = ["E4", "E7", "E9", "F", "I", "B", "UP", "C4", "PIE", "BLE001", "RUF012", "RUF100"]

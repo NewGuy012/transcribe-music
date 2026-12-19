@@ -34,7 +34,10 @@ from transcribe_music.ingest.digital import (
     GUITAR_TAB_EXTENSIONS,
     MUSICXML_EXTENSIONS,
 )
-from transcribe_music.ingest.gp_catalog import extract_gp_catalog_member, search_gp_catalog
+from transcribe_music.ingest.gp_catalog import (
+    extract_gp_catalog_member,
+    search_gp_catalog,
+)
 from transcribe_music.ingest.pdmx import extract_pdmx_member, search_pdmx_catalog
 from transcribe_music.models import FRETTED_INSTRUMENTS, Instrument, ScoreSearchResult
 
@@ -604,7 +607,7 @@ def search_digital_scores(
     def _run_task(fn: Callable[[], list[dict[str, Any]]]) -> list[dict[str, Any]]:
         try:
             return fn()
-        except Exception as exc:  # isolate failing search backend
+        except Exception as exc:  # noqa: BLE001 - isolate failing search backend
             logger.debug("Search backend failed safely: %s", exc)
             return []
 

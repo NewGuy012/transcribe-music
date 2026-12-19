@@ -11,7 +11,11 @@ from pathlib import Path
 import music21
 
 from transcribe_music import score_utils
-from transcribe_music.ingest._io import MAX_MEMBER_BYTES, check_zip_safety, parse_safe_xml
+from transcribe_music.ingest._io import (
+    MAX_MEMBER_BYTES,
+    check_zip_safety,
+    parse_safe_xml,
+)
 from transcribe_music.ingest.ascii_tab import parse_ascii_tab_file
 from transcribe_music.ingest.guitarpro import parse_gp35_file, parse_gpif_file
 from transcribe_music.models import PartInfo, ScoreInspection

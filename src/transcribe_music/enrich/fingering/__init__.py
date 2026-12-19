@@ -9,7 +9,11 @@ import music21
 from transcribe_music.enrich.fingering.guitar import annotate_fretted_fingering
 from transcribe_music.enrich.fingering.piano import annotate_piano_fingering
 from transcribe_music.enrich.fingering.strings import annotate_bowed_string_fingering
-from transcribe_music.models import BOWED_STRING_INSTRUMENTS, FRETTED_INSTRUMENTS, Instrument
+from transcribe_music.models import (
+    BOWED_STRING_INSTRUMENTS,
+    FRETTED_INSTRUMENTS,
+    Instrument,
+)
 from transcribe_music.score_utils import iter_playable_notes
 
 
