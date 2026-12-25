@@ -26,7 +26,9 @@ from transcribe_music.models import (
 )
 from transcribe_music.score_utils import (
     GuitarTrackMeta,
+    align_grand_staff_measures,
     coerce_to_score,
+    ensure_part_staff,
     fill_stream_rest_gaps,
     is_playable_note,
     make_clef,
@@ -549,12 +551,20 @@ def normalize_score_structure(
             _repair_overfull_measures(part, warnings if warnings is not None else [])
 
     if instrument == Instrument.PIANO and len(parts) == 2:
-        has_brace = any(
-            getattr(sg, "symbol", None) == "brace"
-            for sg in score.getElementsByClass(music21.layout.StaffGroup)
+        rh = ensure_part_staff(parts[0], "P1-Staff1", part_name="Piano")
+        lh = ensure_part_staff(parts[1], "P1-Staff2", part_name="Piano")
+        if rh is not parts[0] or lh is not parts[1]:
+            for old_p in parts:
+                score.remove(old_p)
+            score.insert(0, rh)
+            score.insert(0, lh)
+        align_grand_staff_measures(rh, lh)
+        for sg in list(score.getElementsByClass(music21.layout.StaffGroup)):
+            if getattr(sg, "symbol", None) == "brace":
+                score.remove(sg)
+        score.insert(
+            0, music21.layout.StaffGroup([rh, lh], name="Piano", symbol="brace", barTogether=True)
         )
-        if not has_brace:
-            score.insert(0, music21.layout.StaffGroup(parts, name="Piano", symbol="brace"))
 
     return score
 

@@ -19,7 +19,9 @@ from transcribe_music.models import (
 )
 from transcribe_music.score_utils import (
     GuitarTrackMeta,
+    align_grand_staff_measures,
     element_midis,
+    ensure_part_staff,
     fill_stream_rest_gaps,
     get_guitar_track_meta,
     iter_playable_notes,
@@ -313,16 +315,16 @@ def _insert_grouped_events(
 
 def _split_single_part_piano(
     src_part: music21.stream.Part,
-) -> tuple[music21.stream.Part, music21.stream.Part]:
+) -> tuple[music21.stream.PartStaff, music21.stream.PartStaff]:
     """Split a single-part piano stream into Grand Staff RH (Treble) and LH (Bass)."""
     working = copy.deepcopy(src_part)
     if not list(working.getElementsByClass(music21.stream.Measure)):
         working.makeMeasures(inPlace=True)
 
-    rh = music21.stream.Part(id="RH")
-    lh = music21.stream.Part(id="LH")
-    rh.partName = "Piano RH"
-    lh.partName = "Piano LH"
+    rh = music21.stream.PartStaff(id="P1-Staff1")
+    lh = music21.stream.PartStaff(id="P1-Staff2")
+    rh.partName = "Piano"
+    lh.partName = "Piano"
 
     active_bar_ql = Fraction(4, 1)
     for m_idx, m in enumerate(working.getElementsByClass(music21.stream.Measure)):
@@ -573,17 +575,27 @@ def select_and_adapt_parts(
     if instrument == Instrument.PIANO:
         if len(chosen_indices) == 1:
             rh, lh = _split_single_part_piano(parts[chosen_indices[0]])
-            out_score.insert(0, rh)
-            out_score.insert(0, lh)
         else:
-            for staff_idx, idx in enumerate(chosen_indices[:2]):
-                p_copy = copy.deepcopy(parts[idx])
+            rh, lh = (
+                ensure_part_staff(
+                    copy.deepcopy(parts[idx]),
+                    f"P1-Staff{staff_idx + 1}",
+                    part_name="Piano",
+                )
+                for staff_idx, idx in enumerate(chosen_indices[:2])
+            )
+            for staff_idx, staff in enumerate((rh, lh)):
                 replace_or_insert_initial_clef(
-                    p_copy,
+                    staff,
                     make_clef("grand", staff_idx),
                     force_replace=is_sounding_pitch_source,
                 )
-                out_score.insert(0, p_copy)
+        align_grand_staff_measures(rh, lh)
+        out_score.insert(0, rh)
+        out_score.insert(0, lh)
+        out_score.insert(
+            0, music21.layout.StaffGroup([rh, lh], name="Piano", symbol="brace", barTogether=True)
+        )
         return SelectedScore(
             score=out_score,
             selected_part=selected_labels,

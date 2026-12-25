@@ -12,10 +12,27 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
+from typing import Literal
 
 import music21
 
 from transcribe_music.models import FRETTED_INSTRUMENTS, INSTRUMENT_SPECS, Instrument
+
+StepName = Literal["C", "D", "E", "F", "G", "A", "B"]
+_DIATONIC_PCS: dict[StepName, int] = {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}
+_KEY_SCALE_CACHE: dict[int, frozenset[int]] = {}
+
+
+def diatonic_pcs_for_fifths(fifths: int) -> frozenset[int]:
+    """Return the 7 diatonic pitch classes for a key signature fifths count (-7..7)."""
+    clamped = max(-7, min(7, fifths))
+    if (cached := _KEY_SCALE_CACHE.get(clamped)) is not None:
+        return cached
+    ks = music21.key.KeySignature(clamped)
+    alters = {ap.step: round(ap.alter) for ap in ks.alteredPitches}
+    pcs = frozenset((base_pc + alters.get(step, 0)) % 12 for step, base_pc in _DIATONIC_PCS.items())
+    _KEY_SCALE_CACHE[clamped] = pcs
+    return pcs
 
 
 def try_int(text: str | None) -> int | None:
@@ -578,6 +595,59 @@ def coerce_to_score(
     elif default_title:
         meta.title = default_title
     return score, warnings
+
+
+def ensure_part_staff(
+    part: music21.stream.Part,
+    staff_id: str,
+    *,
+    part_name: str = "Piano",
+) -> music21.stream.PartStaff:
+    """Return `part` as a PartStaff so 2-staff piano exports as one <part> with <staves>2</staves>."""
+    if isinstance(part, music21.stream.PartStaff):
+        if not part.id:
+            part.id = staff_id
+        if not (part.partName or "").strip():
+            part.partName = part_name
+        return part
+    ps = music21.stream.PartStaff(id=staff_id)
+    ps.partName = part_name
+    ps.partAbbreviation = part.partAbbreviation
+    ps.atSoundingPitch = part.atSoundingPitch
+    ps.editorial.update(part.editorial)
+    items = [(el.offset, el) for el in list(part)]
+    for _, el in items:
+        part.remove(el)
+    for off, el in items:
+        ps.insert(off, el)
+    return ps
+
+
+def align_grand_staff_measures(
+    rh: music21.stream.PartStaff,
+    lh: music21.stream.PartStaff,
+) -> None:
+    """Pad the shorter piano staff with whole-measure rests so multi-staff export stays aligned."""
+    rh_ms = list(rh.getElementsByClass(music21.stream.Measure))
+    lh_ms = list(lh.getElementsByClass(music21.stream.Measure))
+    if not rh_ms or not lh_ms or len(rh_ms) == len(lh_ms):
+        return
+    longer_ms, shorter = (rh_ms, lh) if len(rh_ms) > len(lh_ms) else (lh_ms, rh)
+    shorter_len = len(lh_ms) if len(rh_ms) > len(lh_ms) else len(rh_ms)
+    active_ts = music21.meter.TimeSignature("4/4")
+    for m in longer_ms[:shorter_len]:
+        if (ts := m.getElementsByClass(music21.meter.TimeSignature).first()) is not None:
+            active_ts = ts
+    for m in longer_ms[shorter_len:]:
+        ts = m.getElementsByClass(music21.meter.TimeSignature).first()
+        if ts is not None:
+            active_ts = ts
+        bar_ql = Fraction(active_ts.barDuration.quarterLength).limit_denominator(24)
+        pad_m = music21.stream.Measure(number=m.number)
+        if ts is not None:
+            pad_m.insert(0, copy.deepcopy(ts))
+        pad_m.insert(0, music21.note.Rest(quarterLength=bar_ql))
+        shorter.append(pad_m)
 
 
 def make_clef(spec_clef: str, staff_idx: int = 0) -> music21.clef.Clef:
