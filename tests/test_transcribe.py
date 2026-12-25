@@ -708,3 +708,168 @@ def test_pdf_omr_overfull_measure_recovery(monkeypatch: pytest.MonkeyPatch, tmp_
     )
     assert pdf_res.measure_count == 3
     assert any("Repaired overfull measure(s) 2" in w for w in pdf_res.warnings)
+
+
+def test_piano_grand_staff_partstaff_export_per_pitch_ties_and_key_inference(
+    tmp_path: Path,
+) -> None:
+    # 2-track piano MIDI exports as a single <part> with <staves>2</staves> preserving RH + LH
+    s_pno = music21.stream.Score()
+    rh = music21.stream.Part(id="RH")
+    rh.partName = "Piano RH"
+    rh.insert(0, music21.instrument.Piano())
+    for p in ("A-4", "B-4", "C5", "F4"):
+        rh.append(music21.note.Note(p, quarterLength=1.0))
+    rh.makeMeasures(inPlace=True)
+    lh = music21.stream.Part(id="LH")
+    lh.partName = "Piano LH"
+    lh.insert(0, music21.instrument.Piano())
+    for p in ("F2", "C3", "D-3", "C3"):
+        lh.append(music21.note.Note(p, quarterLength=1.0))
+    lh.makeMeasures(inPlace=True)
+    rh.getElementsByClass(music21.stream.Measure)[0].insert(0, music21.key.Key("A-"))
+    s_pno.insert(0, rh)
+    s_pno.insert(0, lh)
+    pno_mid = tmp_path / "two_track_piano.mid"
+    s_pno.write("midi", fp=str(pno_mid))
+
+    pno_xml = tmp_path / "grand_staff.musicxml"
+    res = convert_music(
+        pno_mid,
+        Instrument.PIANO,
+        output_path=pno_xml,
+        config=TranscriptionConfig(instrument=Instrument.PIANO, use_cache=False),
+    )
+    root = ET.parse(pno_xml).getroot()
+    parts = root.findall("part")
+    assert len(parts) == 1
+    assert parts[0].findtext("./measure[1]/attributes/staves") == "2"
+    assert res.note_count == 8
+    assert sum(1 for n in parts[0].findall(".//note") if n.findtext("staff") == "1") == 4
+    assert sum(1 for n in parts[0].findall(".//note") if n.findtext("staff") == "2") == 4
+    pno_alters = {
+        (n.findtext("pitch/step"), n.findtext("pitch/alter"))
+        for n in parts[0].findall(".//note")
+        if n.find("rest") is None
+    }
+    assert ("A", "-1") in pno_alters and ("G", "1") not in pno_alters
+
+    # Single-track piano split also uses PartStaff and exports as a single 2-staff <part>
+    s_split = make_part_score(*make_notes(("C3", "E4", "G3", "C5")), measured=True)
+    split_sel = select_and_adapt_parts(s_split, Instrument.PIANO)
+    assert all(isinstance(p, music21.stream.PartStaff) for p in split_sel.score.parts)
+    split_xml = tmp_path / "split_grand.musicxml"
+    export_musicxml(split_sel.score, split_xml, Instrument.PIANO)
+    assert len(ET.parse(split_xml).findall("part")) == 1
+
+    # Per-pitch GP tie matching skips mismatched pitches and keeps valid matching pitches tied
+    from fractions import Fraction
+
+    from transcribe_music.ingest.guitarpro import (
+        _build_gp_score,
+        _GpBeatEvent,
+        _GpMeasureData,
+        _GpNoteSpec,
+        _GpTrackData,
+    )
+
+    gp_sc, _ = _build_gp_score(
+        title="Tie Test",
+        composer=None,
+        tempo_bpm=None,
+        skipped_percussion=0,
+        source_name="tie_test.gp5",
+        tracks=[
+            _GpTrackData(
+                part_id="P1",
+                name="Guitar",
+                gm_program=25,
+                open_strings=(64, 59, 55, 50, 45, 40),
+                capo_fret=0,
+                is_guitar=True,
+                measures=(
+                    _GpMeasureData(
+                        number=1,
+                        ts=(4, 4),
+                        fifths=0,
+                        repeat_start=False,
+                        repeat_close=None,
+                        voices=(
+                            (
+                                0,
+                                (
+                                    _GpBeatEvent(
+                                        ql=Fraction(1, 1),
+                                        notes=(_GpNoteSpec(60, 2, 1, False),),
+                                    ),
+                                    _GpBeatEvent(
+                                        ql=Fraction(1, 1),
+                                        notes=(_GpNoteSpec(59, 2, 0, True),),  # mismatched!
+                                    ),
+                                    _GpBeatEvent(
+                                        ql=Fraction(1, 1),
+                                        notes=(
+                                            _GpNoteSpec(60, 2, 1, False),
+                                            _GpNoteSpec(64, 1, 0, False),
+                                        ),
+                                    ),
+                                    _GpBeatEvent(
+                                        ql=Fraction(1, 1),
+                                        notes=(
+                                            _GpNoteSpec(60, 2, 1, True),  # matching
+                                            _GpNoteSpec(65, 1, 1, True),  # mismatched!
+                                        ),
+                                    ),
+                                ),
+                            ),
+                        ),
+                    ),
+                ),
+            )
+        ],
+    )
+    gp_notes = list(gp_sc.parts[0].recurse().notes)
+    assert gp_notes[0].tie is None and gp_notes[1].tie is None
+    assert [n.tie.type if n.tie else None for n in gp_notes[2].notes] == ["start", None]
+    assert [n.tie.type if n.tie else None for n in gp_notes[3].notes] == ["stop", None]
+
+    # Key inference & pitch respelling on keyless E-major GP5 (stays 0 on C major)
+    e_maj_chords = (
+        ((6, 0), (5, 2), (4, 2), (3, 1), (2, 0), (1, 0)),  # E
+        ((5, 0), (4, 2), (3, 2), (2, 2), (1, 0)),  # A
+        ((5, 2), (4, 1), (3, 2), (2, 0), (1, 2)),  # B7
+        ((6, 0), (5, 2), (4, 2), (3, 1), (2, 0), (1, 0)),  # E
+    )
+    emaj_gp5 = write_gp5_file(tmp_path / "emaj_keyless.gp5", chord_beats=e_maj_chords)
+    emaj_xml = tmp_path / "emaj_out.musicxml"
+    convert_music(
+        emaj_gp5,
+        Instrument.GUITAR,
+        output_path=emaj_xml,
+        config=TranscriptionConfig(instrument=Instrument.GUITAR, use_cache=False),
+    )
+    emaj_root = ET.parse(emaj_xml).getroot()
+    assert int(emaj_root.findtext(".//measure[1]/attributes/key/fifths") or "0") == 4
+    alters = {
+        (n.findtext("pitch/step"), n.findtext("pitch/alter"))
+        for n in emaj_root.findall(".//note")
+        if n.find("rest") is None
+    }
+    assert ("G", "1") in alters and ("A", "-1") not in alters
+
+    # True C-major GP5 must remain at fifths=0
+    c_maj_chords = (
+        ((5, 3), (4, 2), (3, 0), (2, 1), (1, 0)),  # C
+        ((6, 1), (5, 3), (4, 3), (3, 2), (2, 1)),  # F
+        ((6, 3), (5, 2), (4, 0), (3, 0), (1, 1)),  # G7
+        ((5, 3), (4, 2), (3, 0), (2, 1), (1, 0)),  # C
+    )
+    c_maj_gp5 = write_gp5_file(tmp_path / "cmaj_keyless.gp5", chord_beats=c_maj_chords)
+    cmaj_xml = tmp_path / "cmaj_out.musicxml"
+    convert_music(
+        c_maj_gp5,
+        Instrument.GUITAR,
+        output_path=cmaj_xml,
+        config=TranscriptionConfig(instrument=Instrument.GUITAR, use_cache=False),
+    )
+    assert int(ET.parse(cmaj_xml).findtext(".//measure[1]/attributes/key/fifths") or "0") == 0

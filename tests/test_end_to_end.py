@@ -353,6 +353,7 @@ def test_cli_v030_flags_json_and_staff_mode(
                 "auto",
                 "--chord-window",
                 "bar",
+                "--repeat-bar-chords",
                 "--measures",
                 "1",
                 "--key",
@@ -373,6 +374,26 @@ def test_cli_v030_flags_json_and_staff_mode(
     assert conv_payload["rendered_path"] == str(out_mxl.with_suffix(".pdf"))
     assert conv_payload["selected_capo"] is not None
     assert Path(conv_payload["rendered_path"]).is_file()
+
+    auto_xml = tmp_path / "cli_auto.musicxml"
+    assert (
+        main(
+            [
+                "convert",
+                str(gp5_in),
+                "-i",
+                "guitar",
+                "--chord-window",
+                "auto",
+                "--repeat-bar-chords",
+                "--no-cache",
+                "-o",
+                str(auto_xml),
+            ]
+        )
+        == 0
+    )
+    assert ET.parse(auto_xml).getroot().tag == "score-partwise"
 
     with pytest.raises(SystemExit):
         main(["convert", str(gp5_in), "-i", "guitar", "--measures", "5-2"])

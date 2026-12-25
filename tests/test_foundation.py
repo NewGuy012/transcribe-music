@@ -281,15 +281,17 @@ def test_export_atomic_rollback_and_guitar_meta(
     piano_cfgs = (
         TranscriptionConfig(instrument=Instrument.PIANO),
         TranscriptionConfig(instrument=Instrument.PIANO, chord_window_beats=1.0),
+        TranscriptionConfig(instrument=Instrument.PIANO, chord_window_mode=ChordWindowMode.FIXED),
         TranscriptionConfig(instrument=Instrument.PIANO, chord_window_mode=ChordWindowMode.BAR),
         TranscriptionConfig(instrument=Instrument.PIANO, include_slash_chords=False),
         TranscriptionConfig(instrument=Instrument.PIANO, roman_numerals=True),
+        TranscriptionConfig(instrument=Instrument.PIANO, repeat_bar_chords=True),
         TranscriptionConfig(instrument=Instrument.PIANO, transpose_semitones=2),
         TranscriptionConfig(instrument=Instrument.PIANO, target_key="G"),
         TranscriptionConfig(instrument=Instrument.PIANO, measures=(1, 4)),
         TranscriptionConfig(instrument=Instrument.PIANO, fit_range=True),
     )
-    assert len({compute_job_hash(SourceType.DIGITAL, "abc", cfg) for cfg in piano_cfgs}) == 9
+    assert len({compute_job_hash(SourceType.DIGITAL, "abc", cfg) for cfg in piano_cfgs}) == 11
     with pytest.raises(ValueError, match="chord_window_beats"):
         TranscriptionConfig(instrument=Instrument.PIANO, chord_window_beats=0.0)
     with pytest.raises(ValueError, match="target_key"):

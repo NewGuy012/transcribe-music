@@ -34,7 +34,7 @@ flowchart TD
 Key pipeline mechanics:
 1. **Slice and transpose before isolating**: Measure slicing (`--measures`) and transposition (`--transpose` / `--key`) run on the full ensemble first, keeping the isolated solo `score` and harmonic reference `raw_score` aligned.
 2. **Non-fatal enrichment**: Chord and fingering passes append warnings to `TranscriptionResult.warnings` on edge-case errors instead of aborting MusicXML export.
-3. **Content-addressed caching**: `compute_job_hash()` hashes `"pipeline_version"` (`"v10"`), input SHA-256, and active config fields into a 24-character key stored in `<cache_dir>/catalog.sqlite` (`artifacts/<job_hash>/`).
+3. **Content-addressed caching**: `compute_job_hash()` hashes `"pipeline_version"` (`"v11"`), input SHA-256, and active config fields into a 24-character key stored in `<cache_dir>/catalog.sqlite` (`artifacts/<job_hash>/`).
 
 ---
 
@@ -79,10 +79,10 @@ src/transcribe_music/
 
 ### Part Selection & Adaptation (`transcribe/part_selector.py`)
 - **Solo selection**: Matches explicit `--part` selectors or ranks parts by GM program, keywords (filtering false positives like `"bassoon"`), `"solo"`/`"lead"` hints, register, and clef.
-- **Instrument adaptation**: Keeps 2-staff Piano scores or splits single-track parts around `C4`; shifts sounding fretted inputs (`MIDI`, `Guitar Pro`, `ASCII tab`) up an octave (`8vb`) with `GuitarTrackMeta` tuning/capo state; adds Bass/Tenor clefs for sounding Cello parts; optionally octave-shifts out-of-range notes (`--fit-range`).
+- **Instrument adaptation**: Keeps 2-staff Piano scores or splits single-track parts around `C4`, emitting `PartStaff`s inside a braced `StaffGroup` so MusicXML always exports one `<part>` with `<staves>2</staves>`; shifts sounding fretted inputs (`MIDI`, `Guitar Pro`, `ASCII tab`) up an octave (`8vb`) with `GuitarTrackMeta` tuning/capo state; adds Bass/Tenor clefs for sounding Cello parts; optionally octave-shifts out-of-range notes (`--fit-range`).
 
 ### Chords & Fingerings (`enrich/`)
-- **Chord HMM (`chords.py`)**: Accumulates bass-weighted chroma (`1.25x` boost below `F3`) over bar, half-bar, beat, or fixed windows, decodes 12 roots × 9 qualities (plus guitar `5`, `sus4`, `sus2`, `add9`) via Viterbi HMM, spells enharmonics from the key timeline, and optionally adds slash chords and Roman numerals.
+- **Chord HMM (`chords.py`)**: Defaults to meter-aware `auto` bar-first adaptive segmentation (splitting only when sub-windows pass coverage, score, and alternating-bass/arpeggio guards), with explicit `bar`, `half-bar`, `beat`, and `fixed` modes. Accumulates clamped, pedal-capped, bass-weighted chroma (skipping grace notes and downweighting beat-4.5 tied anticipations), decodes 12 roots × 9 qualities (plus guitar `5`, `sus4`, `sus2`, `add9`) with strict required-tone rules and dominant-9th/13th tolerance via Viterbi HMM, spells chord roots from the rolling local key and bass notes chord-internally, re-emits chords at repeat/volta/section/post-rest boundaries (or every bar with `--repeat-bar-chords`), and optionally adds slash chords and Roman numerals. Default-`0` Guitar Pro/MIDI/TAB inputs also run high-confidence key inference and pitch respelling prior to chord analysis.
 - **Biomechanical fingerings (`fingering/`)**: Uses a shared `O(T * S²)` Viterbi solver (`viterbi.py`):
   - **Piano**: Models key coordinates, black-key transitions, and thumb-under motion.
   - **Guitar / Bass**: 24-fret ergonomics (max 4-fret chord span), preserves authored TAB unless transposed/re-tuned/overridden, and searches capos `0..7` under `--capo auto`.
@@ -98,7 +98,7 @@ src/transcribe_music/
 
 - **Written `8vb` vs. sounding pitch**: Guitar and bass sound `-12` semitones below written notation. `part_selector` shifts sounding inputs up an octave for written notation, `guitar.py` shifts back down to compute frets, and `GuitarStaffMode.BOTH` exports written notation on Staff 1 and sounding TAB on Staff 2.
 - **Fretted articulation order**: Always attach `Fingering` before `StringIndication`/`FretIndication` (via `viterbi.apply_string_articulations`) so XML post-processing maps `<string>`/`<fret>` tags onto chord tones correctly.
-- **Cache invalidation**: Bump `"pipeline_version"` (`"v10"`) in `storage/catalog.py` whenever output XML, chord templates, fingering costs, or part selection logic change.
+- **Cache invalidation**: Bump `"pipeline_version"` (`"v11"`) in `storage/catalog.py` whenever output XML, chord templates, fingering costs, or part selection logic change.
 - **Centralized external I/O**: Route all HTTP requests, archive reads, and untrusted XML parsing through `ingest/_io.py` instead of calling `urllib` or `ElementTree.fromstring` directly.
 
 ---

@@ -574,3 +574,140 @@ def test_viola_bass_and_auto_capo_fingering() -> None:
     assert capo_barre is not None and capo_barre > 0
     meta = s_barre.parts[0].editorial.get("guitar_meta")
     assert isinstance(meta, dict) and meta["capo_fret"] == capo_barre
+
+
+def test_adaptive_auto_chords_strict_rules_spelling_and_repeat_emission() -> None:
+    # Travis-picking Am over A-E alternating bass stays single Am, D7 with 9th/13th stays D7,
+    # genuine C -> G7 splits, and 3/4 Em -> Am -> B7 splits into meter-aligned beats.
+    s_auto = music21.stream.Score()
+    p_auto = music21.stream.Part()
+    m1 = music21.stream.Measure(number=1)
+    m1.insert(0.0, music21.meter.TimeSignature("4/4"))
+    for off, pitches in (
+        (0.0, ["A2", "C4", "E4"]),
+        (1.0, ["E4"]),
+        (2.0, ["E2", "C4", "A4"]),
+        (3.0, ["E4"]),
+    ):
+        m1.insert(off, music21.chord.Chord(pitches, quarterLength=1.0))
+    m2 = music21.stream.Measure(number=2)
+    for off, pitches in (
+        (0.0, ["D3", "C4", "F#4"]),
+        (1.0, ["E4"]),
+        (2.0, ["A2", "F#4", "B4"]),
+        (3.0, ["E4"]),
+    ):
+        m2.insert(off, music21.chord.Chord(pitches, quarterLength=1.0))
+    m3 = music21.stream.Measure(number=3)
+    m3.insert(0.0, music21.chord.Chord(["C3", "E4", "G4"], quarterLength=2.0))
+    m3.insert(2.0, music21.chord.Chord(["G2", "B3", "D4", "F4"], quarterLength=2.0))
+    m4 = music21.stream.Measure(number=4)
+    m4.insert(0.0, music21.meter.TimeSignature("3/4"))
+    m4.insert(0.0, music21.chord.Chord(["E3", "G4", "B4"], quarterLength=1.0))
+    m4.insert(1.0, music21.chord.Chord(["A2", "C4", "E4"], quarterLength=1.0))
+    m4.insert(2.0, music21.chord.Chord(["B2", "D#4", "F#4", "A4"], quarterLength=1.0))
+    p_auto.append([m1, m2, m3, m4])
+    s_auto.insert(0, p_auto)
+    annotate_chords(s_auto, instrument=Instrument.GUITAR)
+    assert [
+        [h.figure for h in m.getElementsByClass(music21.harmony.ChordSymbol)]
+        for m in s_auto.parts[0].getElementsByClass(music21.stream.Measure)
+    ] == [["Am"], ["D7"], ["C", "G7"], ["Em", "Am", "B7"]]
+
+    # Strict required tones: {A, F#, B} must not emit B7; {E, G, C#, Bb} emits Edim7;
+    # grace notes do not pollute chord chroma; beat-4.5 anticipation does not hijack bass.
+    s_strict = music21.stream.Score()
+    p_strict = music21.stream.Part()
+    ms1 = music21.stream.Measure(number=1)
+    ms1.insert(0.0, music21.meter.TimeSignature("4/4"))
+    ms1.insert(0.0, music21.chord.Chord(["A3", "F#4", "B4"], quarterLength=4.0))
+    ms2 = music21.stream.Measure(number=2)
+    ms2.insert(0.0, music21.chord.Chord(["E3", "G3", "C#4", "B-4"], quarterLength=4.0))
+    ms3 = music21.stream.Measure(number=3)
+    ms3.insert(0.0, music21.chord.Chord(["B-3", "D-4", "G4"], quarterLength=0.5).getGrace())
+    ms3.insert(0.0, music21.chord.Chord(["E3", "G#3", "B3"], quarterLength=3.5))
+    ant = music21.note.Note("A2", quarterLength=0.5)
+    ant.tie = music21.tie.Tie("start")
+    ms3.insert(3.5, ant)
+    p_strict.append([ms1, ms2, ms3])
+    s_strict.insert(0, p_strict)
+    annotate_chords(s_strict, window_mode=ChordWindowMode.BAR, instrument=Instrument.GUITAR)
+    figs = [
+        h.figure
+        for h in s_strict.parts[0].recurse().getElementsByClass(music21.harmony.ChordSymbol)
+    ]
+    assert figs[0] != "B7"
+    assert "dim7" in figs[1]
+    assert figs[2] == "E"
+
+    # Chord-internal bass spelling (E/G#, B/D#) and local F-minor modulation inside D major (Bbm)
+    s_spell = music21.stream.Score()
+    p_spell = music21.stream.Part()
+    m_e = music21.stream.Measure(number=1)
+    m_e.insert(0.0, music21.meter.TimeSignature("4/4"))
+    m_e.insert(0.0, music21.key.KeySignature(2))
+    m_e.insert(0.0, music21.chord.Chord(["G#2", "B3", "E4"], quarterLength=4.0))
+    m_b = music21.stream.Measure(number=2)
+    m_b.insert(0.0, music21.chord.Chord(["D#3", "F#4", "B4"], quarterLength=4.0))
+    p_spell.append([m_e, m_b])
+    for idx, ch in enumerate(
+        (
+            ["F2", "A-3", "C4"],
+            ["B-2", "D-4", "F4"],
+            ["C3", "E4", "G4", "B-4"],
+            ["F2", "A-3", "C4"],
+            ["B-2", "D-4", "F4"],
+        ),
+        start=3,
+    ):
+        mm = music21.stream.Measure(number=idx)
+        mm.insert(0.0, music21.chord.Chord(ch, quarterLength=4.0))
+        p_spell.append(mm)
+    s_spell.insert(0, p_spell)
+    annotate_chords(s_spell, window_mode=ChordWindowMode.BAR)
+    spell_figs = [
+        [h.figure for h in m.getElementsByClass(music21.harmony.ChordSymbol)]
+        for m in s_spell.parts[0].getElementsByClass(music21.stream.Measure)
+    ]
+    assert spell_figs[0] == ["E/G#"]
+    assert spell_figs[1] == ["B/D#"]
+    assert spell_figs[3] == ["B-m"]
+
+    # Repeat-start and post-rest re-emission, plus repeat_bar_chords=True, and multi-staff cleanup
+    s_rep = music21.stream.Score()
+    ps1 = music21.stream.PartStaff(id="P1-Staff1")
+    ps2 = music21.stream.PartStaff(id="P1-Staff2")
+    for idx in range(1, 5):
+        m = music21.stream.Measure(number=idx)
+        if idx == 1:
+            m.insert(0.0, music21.meter.TimeSignature("4/4"))
+            m.append(music21.chord.Chord(["C3", "E4", "G4"], quarterLength=4.0))
+        elif idx == 2:
+            m.append(music21.chord.Chord(["C3", "E4", "G4"], quarterLength=4.0))
+        elif idx == 3:
+            m.append(music21.note.Rest(quarterLength=4.0))
+        else:
+            m.leftBarline = music21.bar.Repeat(direction="start")
+            m.append(music21.chord.Chord(["C3", "E4", "G4"], quarterLength=4.0))
+        ps1.append(m)
+        m2_s = music21.stream.Measure(number=idx)
+        if idx == 1:
+            m2_s.insert(0.0, music21.meter.TimeSignature("4/4"))
+            m2_s.insert(0.0, music21.harmony.ChordSymbol("F#dim"))
+        m2_s.append(music21.note.Rest(quarterLength=4.0))
+        ps2.append(m2_s)
+    s_rep.insert(0, ps1)
+    s_rep.insert(0, ps2)
+    s_rep_all = copy.deepcopy(s_rep)
+    annotate_chords(s_rep, window_mode=ChordWindowMode.BAR)
+    assert not list(s_rep.parts[1].recurse().getElementsByClass(music21.harmony.ChordSymbol))
+    assert [
+        [h.figure for h in m.getElementsByClass(music21.harmony.ChordSymbol)]
+        for m in s_rep.parts[0].getElementsByClass(music21.stream.Measure)
+    ] == [["C"], [], [], ["C"]]
+
+    annotate_chords(s_rep_all, window_mode=ChordWindowMode.BAR, repeat_bar_chords=True)
+    assert [
+        [h.figure for h in m.getElementsByClass(music21.harmony.ChordSymbol)]
+        for m in s_rep_all.parts[0].getElementsByClass(music21.stream.Measure)
+    ] == [["C"], ["C"], [], ["C"]]
