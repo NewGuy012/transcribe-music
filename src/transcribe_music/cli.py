@@ -148,13 +148,13 @@ def _bounded_int(lo: int, hi: int | None = None):
 
 def _chord_window_spec(raw: str) -> tuple[float, ChordWindowMode]:
     low = raw.strip().lower().replace("_", "-")
-    if low in {"bar", "half-bar", "beat"}:
+    if low in {"auto", "bar", "half-bar", "beat"}:
         return 2.0, ChordWindowMode(low)
     try:
         val = float(raw)
     except ValueError as exc:
         raise argparse.ArgumentTypeError(
-            f"expected 'bar', 'half-bar', 'beat', or positive number, got {raw!r}"
+            f"expected 'auto', 'bar', 'half-bar', 'beat', or positive number, got {raw!r}"
         ) from exc
     if not math.isfinite(val) or val <= 0.0:
         raise argparse.ArgumentTypeError(f"expected positive finite number, got {val}")
@@ -213,6 +213,7 @@ def _cmd_convert(args: argparse.Namespace) -> None:
         chord_window_mode=chord_window_mode,
         include_slash_chords=args.slash_chords,
         roman_numerals=args.roman_numerals,
+        repeat_bar_chords=args.repeat_bar_chords,
         enrich_fingering=args.fingering,
         preserve_existing_chords=args.preserve_chords,
         preserve_existing_fingering=args.preserve_fingering,
@@ -469,8 +470,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p_conv.add_argument(
         "--chord-window",
         type=_chord_window_spec,
-        default=(2.0, ChordWindowMode.FIXED),
-        help="Chord window: 'bar', 'half-bar', 'beat', or quarter-note beats (default: 2.0).",
+        default=(2.0, ChordWindowMode.AUTO),
+        help="Chord window: 'auto', 'bar', 'half-bar', 'beat', or quarter-note beats (default: auto).",
     )
     p_conv.add_argument(
         "--slash-chords",
@@ -482,6 +483,12 @@ def _build_parser() -> argparse.ArgumentParser:
         "--roman-numerals",
         action="store_true",
         help="Annotate Roman numeral harmonic analysis below chord symbols.",
+    )
+    p_conv.add_argument(
+        "--repeat-bar-chords",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Re-emit unchanged chord symbols at beat 1 of every non-empty measure.",
     )
     p_conv.add_argument(
         "--fingering",

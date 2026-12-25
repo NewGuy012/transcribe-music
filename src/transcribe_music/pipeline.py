@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import tempfile
 import time
+from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
 
@@ -23,14 +24,20 @@ from transcribe_music.ingest._io import copy_file_safe
 from transcribe_music.ingest.digital import load_digital_score
 from transcribe_music.models import (
     FRETTED_INSTRUMENTS,
+    ChordWindowMode,
     Instrument,
     SourceType,
     TranscriptionConfig,
     TranscriptionResult,
 )
 from transcribe_music.score_utils import (
+    _DIATONIC_PCS,
     GuitarTrackMeta,
+    StepName,
+    diatonic_pcs_for_fifths,
+    element_midis,
     get_guitar_track_meta,
+    iter_playable_notes,
     opening_container,
     parse_key_spec,
     parse_tuning_spec,
@@ -52,13 +59,99 @@ def _default_output_path(default_stem: str, instrument: Instrument, artifact_dir
     return artifact_dir / f"{safe_stem}_{instrument.value}.musicxml"
 
 
-def _refine_initial_key_mode(
+_KEY_INFER_BACKENDS = frozenset({"pyguitarpro", "gpif", "ascii_tab", "midi"})
+_SHARP_SPELLING: tuple[tuple[StepName, int], ...] = (
+    ("C", 0),
+    ("C", 1),
+    ("D", 0),
+    ("D", 1),
+    ("E", 0),
+    ("F", 0),
+    ("F", 1),
+    ("G", 0),
+    ("G", 1),
+    ("A", 0),
+    ("A", 1),
+    ("B", 0),
+)
+_FLAT_SPELLING: tuple[tuple[StepName, int], ...] = (
+    ("C", 0),
+    ("D", -1),
+    ("D", 0),
+    ("E", -1),
+    ("E", 0),
+    ("F", 0),
+    ("G", -1),
+    ("G", 0),
+    ("A", -1),
+    ("A", 0),
+    ("B", -1),
+    ("B", 0),
+)
+_C_MAJOR_PCS = frozenset({0, 2, 4, 5, 7, 9, 11})
+
+
+def _spell_table_for_fifths(fifths: int) -> dict[int, tuple[StepName, int]]:
+    ks = music21.key.KeySignature(max(-7, min(7, fifths)))
+    alters = {ap.step: round(ap.alter) for ap in ks.alteredPitches}
+    table: dict[int, tuple[StepName, int]] = {
+        (base_pc + alters.get(step, 0)) % 12: (step, alters.get(step, 0))
+        for step, base_pc in _DIATONIC_PCS.items()
+    }
+    chrom = _SHARP_SPELLING if fifths >= 0 else _FLAT_SPELLING
+    for pc in range(12):
+        table.setdefault(pc, chrom[pc])
+    return table
+
+
+def _respell_score_pitches(score: music21.stream.Score) -> None:
+    """Respell sounding-pitch note spellings to match each measure's active key signature."""
+    tables: dict[int, dict[int, tuple[StepName, int]]] = {}
+    for part in score.parts:
+        active_fifths = 0
+        measures = list(part.getElementsByClass(music21.stream.Measure))
+        containers: Sequence[music21.stream.Stream] = measures or [part]
+        for container in containers:
+            ks = container.getElementsByClass(music21.key.KeySignature).first()
+            if ks is not None and ks.sharps is not None:
+                active_fifths = int(ks.sharps)
+            table = tables.get(active_fifths)
+            if table is None:
+                table = _spell_table_for_fifths(active_fifths)
+                tables[active_fifths] = table
+            for el in iter_playable_notes(container):
+                for p in el.pitches:
+                    midi = int(p.midi)
+                    step, alt = table[midi % 12]
+                    cur_alt = round(p.alter) if p.alter else 0
+                    if p.step == step and cur_alt == alt:
+                        continue
+                    p.step = step
+                    p.accidental = music21.pitch.Accidental(alt) if alt != 0 else None
+                    p.octave = (midi - alt - _DIATONIC_PCS[step]) // 12 - 1
+
+
+def _set_opening_key(score: music21.stream.Score, key_obj: music21.key.Key) -> None:
+    for part in score.parts:
+        container = opening_container(part)
+        existing = list(container.getElementsByClass(music21.key.KeySignature))
+        if existing:
+            for ks in existing:
+                off = ks.offset
+                container.remove(ks)
+                container.insert(off, copy.deepcopy(key_obj))
+        else:
+            container.insert(0.0, copy.deepcopy(key_obj))
+
+
+def _refine_key_and_pitch_spelling(
     score: music21.stream.Score,
     reference_score: music21.stream.Score,
     *,
-    is_midi: bool,
+    backend: str | None,
+    is_sounding_pitch_source: bool,
 ) -> None:
-    """Disambiguate relative major/minor <mode> when untyped or MIDI-defaulted, preserving fifths."""
+    """Refine untyped/MIDI mode, infer key for default-0 GP/MIDI/TAB, and respell pitches."""
     parts = list(score.parts)
     if not parts:
         return
@@ -72,28 +165,63 @@ def _refine_initial_key_mode(
         ),
         None,
     )
-    if first_ks is None or (isinstance(first_ks, music21.key.Key) and not is_midi):
-        return
+    all_fifths = {
+        int(ks.sharps)
+        for part in parts
+        for ks in part.recurse().getElementsByClass(music21.key.KeySignature)
+        if ks.sharps is not None
+    }
+    can_infer_key = backend in _KEY_INFER_BACKENDS and all_fifths <= {0}
+    needs_mode_refine = first_ks is not None and (
+        not isinstance(first_ks, music21.key.Key) or backend == "midi"
+    )
 
-    try:
-        analyzed = reference_score.analyze("key")
-    except (music21.exceptions21.Music21Exception, ValueError, TypeError, ArithmeticError):
-        return
-    if (
-        not isinstance(analyzed, music21.key.Key)
-        or analyzed.sharps != first_ks.sharps
-        or float(getattr(analyzed, "correlationCoefficient", 0.0) or 0.0) < 0.70
-        or (isinstance(first_ks, music21.key.Key) and first_ks.mode == analyzed.mode)
-    ):
-        return
+    if can_infer_key or needs_mode_refine:
+        try:
+            analyzed = reference_score.analyze("key")
+        except (music21.exceptions21.Music21Exception, ValueError, TypeError, ArithmeticError):
+            analyzed = None
+        if isinstance(analyzed, music21.key.Key) and analyzed.sharps is not None:
+            corr = float(getattr(analyzed, "correlationCoefficient", 0.0) or 0.0)
+            ana_fifths = int(analyzed.sharps)
+            if (
+                needs_mode_refine
+                and first_ks is not None
+                and ana_fifths == first_ks.sharps
+                and corr >= 0.70
+                and not (isinstance(first_ks, music21.key.Key) and first_ks.mode == analyzed.mode)
+            ):
+                _set_opening_key(score, analyzed)
+                if reference_score is not score:
+                    _set_opening_key(reference_score, analyzed)
+            elif can_infer_key and 0 < abs(ana_fifths) <= 6 and corr >= 0.78:
+                total_notes = sum(
+                    len(element_midis(el)) for p in parts for el in iter_playable_notes(p)
+                )
+                if total_notes >= 16:
+                    try:
+                        sounding_ref = reference_score.toSoundingPitch()
+                    except (music21.exceptions21.Music21Exception, ValueError, TypeError):
+                        sounding_ref = reference_score
+                    pc_weights = [0.0] * 12
+                    for el in iter_playable_notes(sounding_ref):
+                        if el.duration.isGrace:
+                            continue
+                        w = min(2.0, max(0.125, float(el.duration.quarterLength)))
+                        for m in element_midis(el):
+                            pc_weights[m % 12] += w
+                    k_pcs = diatonic_pcs_for_fifths(ana_fifths)
+                    c_oop = sum(w for pc, w in enumerate(pc_weights) if pc not in _C_MAJOR_PCS)
+                    k_oop = sum(w for pc, w in enumerate(pc_weights) if pc not in k_pcs)
+                    if c_oop > 0.0 and k_oop <= 0.75 * c_oop:
+                        _set_opening_key(score, analyzed)
+                        if reference_score is not score:
+                            _set_opening_key(reference_score, analyzed)
 
-    for part in parts:
-        container = opening_container(part)
-        for ks in list(container.getElementsByClass(music21.key.KeySignature)):
-            if ks.sharps == analyzed.sharps:
-                off = ks.offset
-                container.remove(ks)
-                container.insert(off, copy.deepcopy(analyzed))
+    if is_sounding_pitch_source:
+        _respell_score_pitches(score)
+        if reference_score is not score:
+            _respell_score_pitches(reference_score)
 
 
 def _resolve_export_title(
@@ -233,17 +361,27 @@ def _produce_enrich_and_export(
 
     check_and_fit_range(score, cfg.instrument, fit_range=cfg.fit_range, warnings=warnings)
 
+    _refine_key_and_pitch_spelling(
+        score,
+        raw_score,
+        backend=backend,
+        is_sounding_pitch_source=is_sounding,
+    )
+
     if cfg.enrich_chords:
         try:
             annotate_chords(
                 score,
                 harmonic_reference_score=raw_score,
-                window_beats=cfg.chord_window_beats,
+                window_beats=cfg.chord_window_beats
+                if cfg.chord_window_mode == ChordWindowMode.FIXED
+                else None,
                 preserve_existing=cfg.preserve_existing_chords,
                 instrument=cfg.instrument,
                 include_slash_chords=cfg.include_slash_chords,
                 roman_numerals=cfg.roman_numerals,
                 window_mode=cfg.chord_window_mode,
+                repeat_bar_chords=cfg.repeat_bar_chords,
             )
         except Exception as exc:  # noqa: BLE001 - non-fatal fallback
             warnings.append(f"Chord enrichment skipped safely: {exc}")
@@ -266,8 +404,6 @@ def _produce_enrich_and_export(
                 selected_capo = capo_from_solver
         except Exception as exc:  # noqa: BLE001 - non-fatal fallback
             warnings.append(f"Fingering enrichment skipped safely: {exc}")
-
-    _refine_initial_key_mode(score, raw_score, is_midi=(backend == "midi"))
 
     resolved_title = _resolve_export_title(score, input_path, cfg.title)
     metrics, export_warnings = export_musicxml(

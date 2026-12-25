@@ -66,7 +66,7 @@ def compute_job_hash(
     """Compute a deterministic cache key for a score conversion/OMR job."""
     is_fretted = config.instrument in FRETTED_INSTRUMENTS
     payload = {
-        "pipeline_version": "v10",
+        "pipeline_version": "v11",
         "source_type": source_type.value,
         "source_identity": source_identity,
         "instrument": config.instrument.value,
@@ -84,6 +84,7 @@ def compute_job_hash(
         "chord_window_mode": config.chord_window_mode.value if config.enrich_chords else None,
         "include_slash_chords": config.include_slash_chords if config.enrich_chords else None,
         "roman_numerals": config.roman_numerals if config.enrich_chords else None,
+        "repeat_bar_chords": config.repeat_bar_chords if config.enrich_chords else None,
         "enrich_fingering": config.enrich_fingering,
         "preserve_existing_chords": config.preserve_existing_chords,
         "preserve_existing_fingering": config.preserve_existing_fingering,

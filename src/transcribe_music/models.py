@@ -50,6 +50,7 @@ class GuitarStaffMode(StrEnum):
 class ChordWindowMode(StrEnum):
     """Chord recognition segmentation strategies."""
 
+    AUTO = "auto"
     FIXED = "fixed"
     BAR = "bar"
     HALF_BAR = "half-bar"
@@ -181,6 +182,7 @@ class TranscriptionConfig:
     chord_window_beats: float = 2.0
     include_slash_chords: bool = True
     roman_numerals: bool = False
+    repeat_bar_chords: bool = False
     enrich_fingering: bool = True
     preserve_existing_chords: bool = False
     preserve_existing_fingering: bool = False
@@ -190,7 +192,7 @@ class TranscriptionConfig:
     cache_dir: Path = Path(".transcribe_cache")
     pdf_dpi: int = 300
     omr_backend: OmrBackend = OmrBackend.AUTO
-    chord_window_mode: ChordWindowMode = ChordWindowMode.FIXED
+    chord_window_mode: ChordWindowMode = ChordWindowMode.AUTO
     transpose_semitones: int = 0
     target_key: str | None = None
     measures: tuple[int, int] | None = None
@@ -205,6 +207,7 @@ class TranscriptionConfig:
         object.__setattr__(self, "chord_window_mode", ChordWindowMode(self.chord_window_mode))
         object.__setattr__(self, "include_slash_chords", bool(self.include_slash_chords))
         object.__setattr__(self, "roman_numerals", bool(self.roman_numerals))
+        object.__setattr__(self, "repeat_bar_chords", bool(self.repeat_bar_chords))
         object.__setattr__(self, "guitar_staff", GuitarStaffMode(self.guitar_staff))
         object.__setattr__(self, "omr_backend", OmrBackend(self.omr_backend))
         object.__setattr__(self, "cache_dir", Path(self.cache_dir))
