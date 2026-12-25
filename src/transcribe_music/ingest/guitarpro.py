@@ -5,6 +5,7 @@ from __future__ import annotations
 import struct
 import xml.etree.ElementTree as ET
 import zipfile
+from collections import Counter
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
@@ -46,10 +47,17 @@ _FRETTED_GM_PROGRAMS = (
 
 
 @dataclass(frozen=True)
+class _GpNoteSpec:
+    midi: int
+    string: int | None
+    fret: int | None
+    is_tie: bool = False
+
+
+@dataclass(frozen=True)
 class _GpBeatEvent:
     ql: Fraction
-    notes: tuple[tuple[int, int | None, int | None], ...]
-    is_tie: bool = False
+    notes: tuple[_GpNoteSpec, ...]
     hop_origin: bool = False
     hop_dest: bool = False
     slide_origin: bool = False
@@ -88,6 +96,28 @@ def _m21_instrument(program: int, track_name: str) -> music21.instrument.Instrum
     if track_name:
         inst.partName = track_name
     return inst
+
+
+def _link_matching_ties(
+    prev_el: music21.note.Note | music21.chord.Chord,
+    cur_el: music21.note.Note | music21.chord.Chord,
+    tied_midis: Counter[int],
+) -> None:
+    """Link ties strictly between matching MIDI pitches across consecutive Note/Chord events."""
+    prev_by_midi: dict[int, list[music21.note.Note]] = {}
+    prev_notes = [prev_el] if isinstance(prev_el, music21.note.Note) else list(prev_el.notes)
+    for pn in prev_notes:
+        prev_by_midi.setdefault(int(pn.pitch.midi), []).append(pn)
+    cur_notes = [cur_el] if isinstance(cur_el, music21.note.Note) else list(cur_el.notes)
+    for cn in cur_notes:
+        midi_val = int(cn.pitch.midi)
+        if tied_midis[midi_val] <= 0:
+            continue
+        candidates = prev_by_midi.get(midi_val)
+        if not candidates:
+            continue
+        mark_tie(candidates.pop(0), cn)
+        tied_midis[midi_val] -= 1
 
 
 def _build_gp_score(
@@ -184,9 +214,12 @@ def _build_gp_score(
                         offset_ql += ql
                         continue
 
-                    el = build_fretted_element(list(beat.notes), dur_obj)
-                    if beat.is_tie and prev_el is not None:
-                        mark_tie(prev_el, el)
+                    el = build_fretted_element(
+                        [(n.midi, n.string, n.fret) for n in beat.notes], dur_obj
+                    )
+                    tied_midis = Counter(n.midi for n in beat.notes if n.is_tie)
+                    if tied_midis and prev_el is not None:
+                        _link_matching_ties(prev_el, el, tied_midis)
 
                     hammer_now = pull_now = False
                     if (pend_hop or beat.hop_dest) and prev_el is not None:
@@ -310,7 +343,7 @@ def parse_gp35_file(path: Path) -> tuple[music21.stream.Score, list[str]]:
                         beat_events.append(_GpBeatEvent(ql=ql, notes=()))
                         continue
 
-                    note_specs: list[tuple[int, int | None, int | None]] = []
+                    note_specs: list[_GpNoteSpec] = []
                     hop_origin = slide_origin = harmonic = palm_mute = False
                     bend_semis = 0.0
                     for gp_note in playable:
@@ -330,7 +363,14 @@ def parse_gp35_file(path: Path) -> tuple[music21.stream.Score, list[str]]:
                             else None
                         )
                         fret = int(gp_note.value) if s_num is not None else None
-                        note_specs.append((midi_val, s_num, fret))
+                        note_specs.append(
+                            _GpNoteSpec(
+                                midi=midi_val,
+                                string=s_num,
+                                fret=fret,
+                                is_tie=(gp_note.type == gm.NoteType.tie),
+                            )
+                        )
 
                         eff = getattr(gp_note, "effect", None)
                         if eff is not None:
@@ -346,7 +386,6 @@ def parse_gp35_file(path: Path) -> tuple[music21.stream.Score, list[str]]:
                         _GpBeatEvent(
                             ql=ql,
                             notes=tuple(note_specs),
-                            is_tie=all(n.type == gm.NoteType.tie for n in playable),
                             hop_origin=hop_origin,
                             slide_origin=slide_origin,
                             bend_semis=bend_semis,
@@ -686,8 +725,8 @@ def parse_gpif_file(gp_path: Path) -> tuple[music21.stream.Score, list[str]] | N
                         beat_events.append(_GpBeatEvent(ql=ql, notes=()))
                         continue
 
-                    note_specs: list[tuple[int, int | None, int | None]] = []
-                    is_tie = hop_origin = hop_dest = slide_origin = harmonic = palm_mute = False
+                    note_specs: list[_GpNoteSpec] = []
+                    hop_origin = hop_dest = slide_origin = harmonic = palm_mute = False
                     bend_semis = 0.0
                     for nid in note_ids:
                         n_el = notes_by_id[nid]
@@ -697,8 +736,7 @@ def parse_gpif_file(gp_path: Path) -> tuple[music21.stream.Score, list[str]] | N
                             if (k := prop.attrib.get("name", "").strip())
                         }
                         tie_el = n_el.find("Tie")
-                        if tie_el is not None and tie_el.attrib.get("destination") == "true":
-                            is_tie = True
+                        note_tie = tie_el is not None and tie_el.attrib.get("destination") == "true"
 
                         s_num: int | None = None
                         if (
@@ -732,7 +770,9 @@ def parse_gpif_file(gp_path: Path) -> tuple[music21.stream.Score, list[str]] | N
                         if midi_val is None or not (0 <= midi_val <= 127):
                             continue
 
-                        note_specs.append((midi_val, s_num, fret_num))
+                        note_specs.append(
+                            _GpNoteSpec(midi=midi_val, string=s_num, fret=fret_num, is_tie=note_tie)
+                        )
                         harmonic = harmonic or ("harmonic" in props or "harmonictype" in props)
                         palm_mute = palm_mute or ("palmmuted" in props)
                         slide_origin = slide_origin or ("slide" in props)
@@ -755,7 +795,6 @@ def parse_gpif_file(gp_path: Path) -> tuple[music21.stream.Score, list[str]] | N
                         _GpBeatEvent(
                             ql=ql,
                             notes=tuple(note_specs),
-                            is_tie=is_tie,
                             hop_origin=hop_origin,
                             hop_dest=hop_dest,
                             slide_origin=slide_origin,
