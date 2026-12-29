@@ -50,12 +50,9 @@ def _ensure_jobs_schema(con: sqlite3.Connection) -> None:
 
 
 def hash_file(path: Path) -> str:
-    """Compute SHA-256 digest of a local file in 1 MiB chunks."""
-    digest = hashlib.sha256()
+    """Compute SHA-256 digest of a local file."""
     with path.open("rb") as fh:
-        while chunk := fh.read(1024 * 1024):
-            digest.update(chunk)
-    return digest.hexdigest()
+        return hashlib.file_digest(fh, "sha256").hexdigest()
 
 
 def compute_job_hash(
@@ -66,7 +63,7 @@ def compute_job_hash(
     """Compute a deterministic cache key for a score conversion/OMR job."""
     is_fretted = config.instrument in FRETTED_INSTRUMENTS
     payload = {
-        "pipeline_version": "v11",
+        "pipeline_version": "v12",
         "source_type": source_type.value,
         "source_identity": source_identity,
         "instrument": config.instrument.value,
@@ -137,8 +134,9 @@ class CatalogStore:
         if row is None:
             return None
 
-        musicxml_path = Path(row[4])
+        raw_path = Path(row[4])
         artifacts_root = self.artifacts_dir.resolve()
+        musicxml_path = raw_path if raw_path.is_absolute() else (artifacts_root / raw_path)
         try:
             resolved_out = musicxml_path.resolve()
         except OSError:
@@ -177,6 +175,11 @@ class CatalogStore:
     ) -> None:
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         now = datetime.now(UTC).replace(tzinfo=None).isoformat(timespec="seconds")
+        artifacts_root = self.artifacts_dir.resolve()
+        try:
+            stored_path = str(result.musicxml_path.resolve().relative_to(artifacts_root))
+        except ValueError:
+            stored_path = str(result.musicxml_path)
         with open_sqlite(self.db_path, wal=True) as con:
             _ensure_jobs_schema(con)
             con.execute(
@@ -194,7 +197,7 @@ class CatalogStore:
                     result.source_ref,
                     result.instrument.value,
                     json.dumps(asdict(config), default=str),
-                    str(result.musicxml_path),
+                    stored_path,
                     result.measure_count,
                     result.note_count,
                     result.chord_count,
@@ -213,6 +216,7 @@ class CatalogStore:
             return []
         try:
             with open_sqlite(self.db_path, read_only=True) as con:
+                con.row_factory = sqlite3.Row
                 rows = con.execute(
                     """
                     SELECT job_hash, source_type, source_ref, instrument,
@@ -226,22 +230,7 @@ class CatalogStore:
                 ).fetchall()
         except sqlite3.Error:
             return []
-        cols = [
-            "job_hash",
-            "source_type",
-            "source_ref",
-            "instrument",
-            "measure_count",
-            "note_count",
-            "chord_count",
-            "fingering_count",
-            "backend",
-            "selected_part",
-            "elapsed_sec",
-            "musicxml_path",
-            "created_at",
-        ]
-        return [dict(zip(cols, row, strict=True)) for row in rows]
+        return [dict(row) for row in rows]
 
     def clear_cache(self) -> int:
         count = 0

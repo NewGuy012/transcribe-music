@@ -499,6 +499,42 @@ def test_guitar_fingering_tab_locked_tuning_and_chords(tmp_path: Path) -> None:
     ][2:]
     assert s2_harm_frets == ["12", "12", "12"]
 
+    # Staff 2 spanners (slur, hammer-on, glissando) get shifted number attrs to avoid colliding with Staff 1
+    s_sp = music21.stream.Score()
+    p_sp = music21.stream.Part()
+    m_sp = music21.stream.Measure(number=1)
+    m_sp.insert(0.0, music21.meter.TimeSignature("4/4"))
+    sp1 = music21.note.Note("E4", quarterLength=1.0)
+    sp2 = music21.note.Note("G4", quarterLength=1.0)
+    sp3 = music21.note.Note("A4", quarterLength=2.0)
+    m_sp.append([sp1, sp2, sp3])
+    p_sp.append(m_sp)
+    p_sp.insert(0, music21.articulations.HammerOn(sp1, sp2))
+    p_sp.insert(0, music21.spanner.Glissando(sp2, sp3, lineType="solid"))
+    p_sp.insert(0, music21.spanner.Slur([sp1, sp3]))
+    s_sp.insert(0, p_sp)
+    sp_xml = tmp_path / "both_spanners.musicxml"
+    export_musicxml(s_sp, sp_xml, Instrument.GUITAR, guitar_staff=GuitarStaffMode.BOTH)
+    sp_root = ET.parse(sp_xml).getroot()
+    for xpath in (
+        ".//notations/slur",
+        ".//notations/glissando",
+        ".//notations/technical/hammer-on",
+    ):
+        s1_nums = {
+            el.get("number")
+            for n in sp_root.findall(".//note")
+            if n.findtext("staff") == "1"
+            for el in n.findall(xpath)
+        }
+        s2_nums = {
+            el.get("number")
+            for n in sp_root.findall(".//note")
+            if n.findtext("staff") == "2"
+            for el in n.findall(xpath)
+        }
+        assert s1_nums and s2_nums and s1_nums.isdisjoint(s2_nums)
+
 
 def test_violin_and_cello_fingering_including_thumb_position(tmp_path: Path) -> None:
     s_vln = make_part_score(

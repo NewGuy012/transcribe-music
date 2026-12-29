@@ -81,6 +81,18 @@ def test_export_musicxml_baseline_and_sqlite_catalog(tmp_path: Path) -> None:
     cached = store.get_cached_job(job_hash)
     assert cached is not None and cached.cached is True and cached.note_count == 8
 
+    # Relocating the entire cache directory keeps relative artifact entries valid
+    import shutil
+
+    moved_cache = tmp_path / ".cache_moved"
+    shutil.copytree(cfg.cache_dir, moved_cache)
+    moved_cached = CatalogStore(moved_cache).get_cached_job(job_hash)
+    assert (
+        moved_cached is not None
+        and moved_cached.musicxml_path.is_file()
+        and moved_cached.musicxml_path.is_relative_to(moved_cache.resolve())
+    )
+
     # Tampered outside path or corrupt warnings JSON must miss safely
     outside_xml = tmp_path / "outside.musicxml"
     outside_xml.write_bytes(out_xml.read_bytes())

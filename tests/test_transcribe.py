@@ -739,6 +739,19 @@ def test_pdf_omr_overfull_measure_recovery(monkeypatch: pytest.MonkeyPatch, tmp_
     ties = ET.parse(repaired_xml).findall(".//note/tie")
     assert {t.get("type") for t in ties} == {"start", "stop"}
 
+    # Late grace note past bar_ql in an overfull measure is clamped safely within the last split bar
+    from fractions import Fraction
+
+    from transcribe_music.export.repair import _split_overfull_measure
+
+    m_gr = music21.stream.Measure(number=1)
+    m_gr.insert(0.0, music21.meter.TimeSignature("4/4"))
+    m_gr.insert(0.0, music21.note.Note("C4", quarterLength=5.0))
+    m_gr.insert(9.5, music21.note.Note("D4", quarterLength=0.5).getGrace())
+    split_bars = _split_overfull_measure(m_gr, Fraction(4, 1), Fraction(5, 1))
+    grace_notes = [n for n in split_bars[-1].recurse().notes if n.duration.isGrace]
+    assert len(grace_notes) == 1 and float(grace_notes[0].offset) <= 4.0
+
     # Pipeline enables repair_overflows ONLY for PDF OMR sources, never digital scores
     m2_notes = "".join(
         f"<note><pitch><step>{s}</step><octave>{o}</octave></pitch><duration>1</duration><type>quarter</type></note>"
