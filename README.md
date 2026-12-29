@@ -8,7 +8,7 @@
 
 ![Python](https://img.shields.io/badge/Python-%3E%3D3.12-3776AB?style=flat&logo=python&logoColor=white)
 ![uv](https://img.shields.io/badge/uv-managed-DE5FE9?style=flat&logo=uv&logoColor=white)
-![music21](https://img.shields.io/badge/music21-10.5.2-EE4C2C?style=flat)
+![music21](https://img.shields.io/badge/music21-10.5.3-EE4C2C?style=flat)
 ![SQLite](https://img.shields.io/badge/SQLite-catalog-0EA5E9?style=flat&logo=sqlite&logoColor=white)
 ![License](https://img.shields.io/badge/License-BSD--3--Clause-2563EB?style=flat)
 

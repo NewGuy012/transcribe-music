@@ -27,14 +27,14 @@ flowchart TD
     OMR --> Adapt
 
     Adapt --> Enrich["Enrich chords (full ensemble) & fingerings / TAB / auto-capo"]
-    Enrich --> Export["Normalize, post-process XML, validate, & cache"]
+    Enrich --> Export["Repair/normalize, post-process XML, validate, & cache"]
     Export --> Out
 ```
 
 Key pipeline mechanics:
-1. **Slice and transpose before isolating**: Measure slicing (`--measures`) and transposition (`--transpose` / `--key`) run on the full ensemble first, keeping the isolated solo `score` and harmonic reference `raw_score` aligned.
+1. **Slice, refine key, and transpose before isolating**: Measure slicing (`--measures`), key/mode inference and sounding pitch respelling (`theory.py`), and transposition (`--transpose` / `--key`) run on the full ensemble first, keeping the isolated solo `score` and harmonic reference `raw_score` aligned while ensuring `--key` transposes from the true inferred tonic.
 2. **Non-fatal enrichment**: Chord and fingering passes append warnings to `TranscriptionResult.warnings` on edge-case errors instead of aborting MusicXML export.
-3. **Content-addressed caching**: `compute_job_hash()` hashes `"pipeline_version"` (`"v11"`), input SHA-256, and active config fields into a 24-character key stored in `<cache_dir>/catalog.sqlite` (`artifacts/<job_hash>/`).
+3. **Content-addressed caching**: `compute_job_hash()` hashes `"pipeline_version"` (`"v12"`), input SHA-256 (`hashlib.file_digest`), and active config fields into a 24-character key stored in `<cache_dir>/catalog.sqlite` with paths relative to `artifacts/` so cache directories are relocatable.
 
 ---
 
@@ -46,7 +46,8 @@ src/transcribe_music/
 ├── cli.py               # argparse CLI (`transcribe-music`)
 ├── models.py            # Instrument specs, config, and result dataclasses
 ├── pipeline.py          # End-to-end conversion orchestration
-├── score_utils.py       # Shared music21, slicing, tuning, and subprocess helpers
+├── theory.py            # Key/KS analysis, pitch spelling, tuning specs, 8vb & transposition
+├── score_utils.py       # Shared music21 stream, slicing, grand-staff, and subprocess helpers
 ├── ingest/
 │   ├── _io.py           # SSRF-safe HTTPS, bounded ZIP/TAR, safe XML, atomic writes
 │   ├── digital.py       # Format router & score inspection
@@ -56,13 +57,14 @@ src/transcribe_music/
 │   ├── pdmx.py          # Optional PDMX SQLite index (Zenodo 15571083)
 │   └── gp_catalog.py    # Optional DadaGP / Guitar Pro SQLite index
 ├── transcribe/
-│   ├── omr_pdf.py       # PDF → Audiveris or pypdfium2 + batched homr
+│   ├── omr_pdf.py       # PDF → Audiveris or pypdfium2 (stdlib PNG) + batched homr
 │   └── part_selector.py # Part scoring, Piano RH/LH split, 8vb shift, range fitting
 ├── enrich/
 │   ├── chords.py        # Bass-weighted chroma + Viterbi HMM chord & Roman numeral tagger
 │   └── fingering/       # Shared Viterbi DP + piano, guitar/bass (+ auto-capo), & bowed strings
 ├── export/
-│   └── musicxml.py      # Normalization, XML post-processing, validation, MXL, MuseScore render
+│   ├── repair.py        # Duration snapping, OMR overfull re-barring, score normalization
+│   └── musicxml.py      # XML post-processing, validation, MXL, MuseScore render
 └── storage/
     ├── __init__.py      # Shared SQLite connection & atomic DB rebuild helpers
     └── catalog.py       # Content-addressed job cache (`catalog.sqlite`)
@@ -74,7 +76,7 @@ src/transcribe_music/
 
 ### Ingestion & Catalog Search (`ingest/`, `transcribe/omr_pdf.py`)
 - **Format routing (`digital.py`)**: Checks file limits/safety via `_io.py`, then routes MusicXML/Humdrum/MEI/ABC/MIDI to `music21`, `.gp3`–`.gp5` to `pyguitarpro`, `.gp`/`.gpx` to GPIF XML (with MuseScore fallback), `.tab`/`.txt` to `ascii_tab.py`, `.mscz`/`.mscx`/`.cap`/`.capx` to `CapellaImporter` or MuseScore CLI, and `.ly` to `python-ly`.
-- **PDF OMR fallback (`omr_pdf.py`)**: Uses `Audiveris` if present; otherwise renders up to 200 pages (50 MiB PDF limit) via `pypdfium2`, runs batched `homr`, stitches pages into sequential measures, and drops redundant OMR TAB staves when notation exists.
+- **PDF OMR fallback (`omr_pdf.py`)**: Uses `Audiveris` if present; otherwise renders up to 200 pages (50 MiB PDF limit) via `pypdfium2` encoded directly to RGB PNGs via stdlib `struct` + `zlib` (no direct `pillow` dependency), runs batched `homr` (via `uvx` without pinning host Python), stitches pages into sequential measures (padding late-appearing parts and stripping unchanged courtesy key/time sigs), and drops redundant OMR TAB staves when notation exists.
 - **Federated search (`search.py`)**: Concurrently queries five GitHub corpora (OpenScore Orchestra/Lieder/StringQuartets, When-in-Rome, GP Classical Guitar; 24h cache), the local `music21` corpus, and optional PDMX/DadaGP SQLite catalogs.
 
 ### Part Selection & Adaptation (`transcribe/part_selector.py`)
@@ -89,7 +91,7 @@ src/transcribe_music/
   - **Bowed strings**: Violin/Viola positions `1–12`; Cello closed (`1–7`), extended (`1–6`), and thumb `T` (`7–14`) positions.
 
 ### Export, Caching & Security (`export/musicxml.py`, `ingest/_io.py`, `storage/`)
-- **Export (`export/musicxml.py`)**: Snaps irrational durations, splits overfull OMR measures across barlines, aligns chord `<string>`/`<fret>` and power-chord tags, builds linked notation + TAB staves (`GuitarStaffMode.BOTH`), validates bar durations/rests, and atomically writes `.musicxml`/`.mxl` (with optional MuseScore rendering).
+- **Export (`export/repair.py`, `export/musicxml.py`)**: `repair.py` snaps irrational durations, splits overfull OMR measures across barlines (clamping late grace notes), and normalizes score metadata/grand-staff layout; `musicxml.py` aligns chord `<string>`/`<fret>` and power-chord tags, builds linked notation + TAB staves (`GuitarStaffMode.BOTH`) with non-colliding Staff 2 spanner `number` attributes, validates bar durations/rests, and atomically writes `.musicxml`/`.mxl` (with optional MuseScore rendering).
 - **Security (`ingest/_io.py`)**: Enforces public-HTTPS downloads with DNS pinning and safe redirects (max 5), bounded ZIP/TAR reads (`50 MiB` member limit, `1,000` ZIP entries, path/symlink checks), entity/DTD-safe XML parsing, and atomic `os.replace` writes.
 
 ---
@@ -98,7 +100,7 @@ src/transcribe_music/
 
 - **Written `8vb` vs. sounding pitch**: Guitar and bass sound `-12` semitones below written notation. `part_selector` shifts sounding inputs up an octave for written notation, `guitar.py` shifts back down to compute frets, and `GuitarStaffMode.BOTH` exports written notation on Staff 1 and sounding TAB on Staff 2.
 - **Fretted articulation order**: Always attach `Fingering` before `StringIndication`/`FretIndication` (via `viterbi.apply_string_articulations`) so XML post-processing maps `<string>`/`<fret>` tags onto chord tones correctly.
-- **Cache invalidation**: Bump `"pipeline_version"` (`"v11"`) in `storage/catalog.py` whenever output XML, chord templates, fingering costs, or part selection logic change.
+- **Cache invalidation**: Bump `"pipeline_version"` (`"v12"`) in `storage/catalog.py` whenever output XML, chord templates, fingering costs, or part selection logic change.
 - **Centralized external I/O**: Route all HTTP requests, archive reads, and untrusted XML parsing through `ingest/_io.py` instead of calling `urllib` or `ElementTree.fromstring` directly.
 
 ---
@@ -109,9 +111,9 @@ src/transcribe_music/
 | :--- | :--- |
 | CLI options / SDK API | `cli.py`, `models.py`, `__init__.py`, `pipeline.py` |
 | Input format or search catalog | `ingest/digital.py`, `ingest/search.py`, `ingest/_io.py` |
-| Part matching, `8vb`, or range fitting | `transcribe/part_selector.py`, `score_utils.py` |
+| Part matching, `8vb`, or range fitting | `transcribe/part_selector.py`, `theory.py`, `score_utils.py` |
 | Chord templates or fingering costs | `enrich/chords.py`, `enrich/fingering/{piano,guitar,strings}.py` |
-| MusicXML tags, TAB layout, or validation | `export/musicxml.py` |
+| MusicXML repair, tags, TAB layout, or validation | `export/repair.py`, `export/musicxml.py` |
 | Cache schema or `pipeline_version` | `storage/catalog.py` |
 
 Tests in `tests/` mock external tools and network calls so everything runs offline in seconds (`test_foundation.py`, `test_search.py`, `test_transcribe.py`, `test_enrichment.py`, `test_end_to_end.py`):
