@@ -18,9 +18,8 @@ from transcribe_music.models import (
     PartInfo,
 )
 from transcribe_music.score_utils import (
-    align_grand_staff_measures,
     element_midis,
-    ensure_part_staff,
+    ensure_piano_grand_staff,
     fill_stream_rest_gaps,
     iter_playable_notes,
     make_clef,
@@ -29,58 +28,12 @@ from transcribe_music.score_utils import (
 )
 from transcribe_music.theory import (
     GuitarTrackMeta,
+    fretted_sounding_shift,
     get_guitar_track_meta,
     midi_label,
     playable_midi_bounds,
-    resolve_fretted_meta,
 )
 
-_INSTRUMENT_KEYWORDS: dict[Instrument, tuple[str, ...]] = {
-    Instrument.PIANO: (
-        "piano",
-        "klavier",
-        "pno",
-        "keyboard",
-        "rh",
-        "lh",
-        "right hand",
-        "left hand",
-    ),
-    Instrument.GUITAR: ("guitar", "chitarra", "gitarre", "guitare", "gtr", "nylon", "steel"),
-    Instrument.BASS: (
-        "bass guitar",
-        "electric bass",
-        "acoustic bass",
-        "fretless bass",
-        "slap bass",
-        "e-bass",
-        "contrabass",
-        "double bass",
-        "basso",
-        "basse",
-        "bajo",
-        "bass",
-    ),
-    Instrument.VIOLIN: ("violin", "violino", "violine", "violon", "vln", "vl"),
-    Instrument.VIOLA: ("viola", "bratsche", "alto", "vla"),
-    Instrument.CELLO: ("cello", "violoncello", "violoncelle", "vc"),
-}
-
-_KEYWORD_FALSE_POSITIVES: dict[Instrument, tuple[str, ...]] = {
-    Instrument.BASS: ("bassoon", "clarinet", "trombone", "tuba", "drum", "sax"),
-    Instrument.VIOLA: (
-        "sax",
-        "clarinet",
-        "flute",
-        "voice",
-        "vocal",
-        "choir",
-        "trombone",
-        "horn",
-        "recorder",
-        "oboe",
-    ),
-}
 _ENSEMBLE_PENALTY_TOKENS = ("tutti", "ripieno", "orchestra", "continuo", "bassi", "rip.")
 
 
@@ -175,7 +128,7 @@ def _score_part_for_instrument(
     guitar_meta: GuitarTrackMeta | None = None,
 ) -> tuple[float, bool]:
     spec = INSTRUMENT_SPECS[instrument]
-    keywords = _INSTRUMENT_KEYWORDS[instrument]
+    keywords = spec.keywords
     haystack = " ".join(
         part for part in (info.name, info.instrument_name or "", info.part_id) if part
     ).lower()
@@ -187,8 +140,7 @@ def _score_part_for_instrument(
         score += 100.0
         exact_match = True
 
-    false_positives = _KEYWORD_FALSE_POSITIVES.get(instrument, ())
-    is_false_pos = any(tok in haystack for tok in false_positives)
+    is_false_pos = any(tok in haystack for tok in spec.false_positive_keywords)
     if not is_false_pos and any(_contains_word(haystack, kw) for kw in keywords):
         score += 80.0
         exact_match = True
@@ -277,20 +229,25 @@ def _auto_select_parts(
     return [best_idx], warnings
 
 
+_SplitEvent = tuple[Fraction, Fraction, list[tuple[music21.pitch.Pitch, music21.tie.Tie | None]]]
+
+
 def _insert_grouped_events(
     measure: music21.stream.Measure,
-    events: list[tuple[Fraction, Fraction, list[int], music21.tie.Tie | None]],
+    events: list[_SplitEvent],
     bar_ql: Fraction,
 ) -> None:
-    by_offset: dict[Fraction, list[tuple[Fraction, int, music21.tie.Tie | None]]] = {}
-    for off, dur, pitches, tie_obj in events:
+    by_offset: dict[
+        Fraction, list[tuple[Fraction, music21.pitch.Pitch, music21.tie.Tie | None]]
+    ] = {}
+    for off, dur, note_specs in events:
         if off >= bar_ql:
             continue
         clipped_dur = min(dur, bar_ql - off)
         if clipped_dur <= 0:
             continue
-        for p in pitches:
-            by_offset.setdefault(off, []).append((clipped_dur, p, tie_obj))
+        for pitch_obj, tie_obj in note_specs:
+            by_offset.setdefault(off, []).append((clipped_dur, pitch_obj, tie_obj))
 
     sorted_offsets = sorted(by_offset)
     for idx, off in enumerate(sorted_offsets):
@@ -300,16 +257,27 @@ def _insert_grouped_events(
         if max_allowed <= 0:
             continue
         dur = min(max(item[0] for item in group), max_allowed)
-        pitches = sorted({item[1] for item in group})
-        ties = [item[2] for item in group if item[2] is not None]
-        if len(pitches) == 1:
+        by_midi: dict[int, tuple[music21.pitch.Pitch, music21.tie.Tie | None]] = {}
+        for _, pitch_obj, tie_obj in group:
+            midi = int(pitch_obj.midi)
+            if midi not in by_midi or (by_midi[midi][1] is None and tie_obj is not None):
+                by_midi[midi] = (pitch_obj, tie_obj)
+        ordered = [by_midi[m] for m in sorted(by_midi)]
+        if len(ordered) == 1:
+            pitch_obj, tie_obj = ordered[0]
             el: music21.note.Note | music21.chord.Chord = music21.note.Note(
-                pitches[0], quarterLength=dur
+                copy.deepcopy(pitch_obj), quarterLength=dur
             )
+            if tie_obj is not None:
+                el.tie = copy.deepcopy(tie_obj)
         else:
-            el = music21.chord.Chord(pitches, quarterLength=dur)
-        if ties:
-            el.tie = copy.deepcopy(ties[0])
+            chord_notes = []
+            for pitch_obj, tie_obj in ordered:
+                cn = music21.note.Note(copy.deepcopy(pitch_obj), quarterLength=dur)
+                if tie_obj is not None:
+                    cn.tie = copy.deepcopy(tie_obj)
+                chord_notes.append(cn)
+            el = music21.chord.Chord(chord_notes, quarterLength=dur)
         measure.insert(off, el)
 
     fill_stream_rest_gaps(measure, bar_ql)
@@ -366,29 +334,44 @@ def _split_single_part_piano(
         for h in m.getElementsByClass(music21.harmony.ChordSymbol):
             rh_m.insert(h.offset, copy.deepcopy(h))
 
-        rh_events: list[tuple[Fraction, Fraction, list[int], music21.tie.Tie | None]] = []
-        lh_events: list[tuple[Fraction, Fraction, list[int], music21.tie.Tie | None]] = []
+        rh_events: list[_SplitEvent] = []
+        lh_events: list[_SplitEvent] = []
 
         for el in iter_playable_notes(m):
             off = to_frac(el.getOffsetInHierarchy(m))
-            pitches = sorted(element_midis(el))
-            if not pitches:
+            src_notes = (
+                [el]
+                if isinstance(el, music21.note.Note)
+                else sorted(el.notes, key=lambda n: int(n.pitch.midi))
+            )
+            if not src_notes:
                 continue
+            midis = [int(n.pitch.midi) for n in src_notes]
             if el.duration.isGrace:
-                target_m = rh_m if (sum(pitches) / len(pitches)) >= 60 else lh_m
+                target_m = rh_m if (sum(midis) / len(midis)) >= 60 else lh_m
                 target_m.insert(min(off, bar_ql), copy.deepcopy(el))
                 continue
             dur = max(Fraction(1, 8), to_frac(el.duration.quarterLength))
-            if len(pitches) == 1:
-                (rh_events if pitches[0] >= 60 else lh_events).append((off, dur, pitches, el.tie))
+            if len(src_notes) == 1:
+                n0 = src_notes[0]
+                spec_pair = [(copy.deepcopy(n0.pitch), copy.deepcopy(n0.tie))]
+                (rh_events if midis[0] >= 60 else lh_events).append((off, dur, spec_pair))
             else:
-                split_pt = 0.5 * (pitches[0] + pitches[-1]) if pitches[-1] - pitches[0] > 12 else 60
-                r_p = [p for p in pitches if p >= split_pt]
-                l_p = [p for p in pitches if p < split_pt]
-                if r_p:
-                    rh_events.append((off, dur, r_p, el.tie))
-                if l_p:
-                    lh_events.append((off, dur, l_p, el.tie))
+                split_pt = 0.5 * (midis[0] + midis[-1]) if midis[-1] - midis[0] > 12 else 60
+                r_specs = [
+                    (copy.deepcopy(n.pitch), copy.deepcopy(n.tie))
+                    for n, mv in zip(src_notes, midis, strict=True)
+                    if mv >= split_pt
+                ]
+                l_specs = [
+                    (copy.deepcopy(n.pitch), copy.deepcopy(n.tie))
+                    for n, mv in zip(src_notes, midis, strict=True)
+                    if mv < split_pt
+                ]
+                if r_specs:
+                    rh_events.append((off, dur, r_specs))
+                if l_specs:
+                    lh_events.append((off, dur, l_specs))
 
         _insert_grouped_events(rh_m, rh_events, bar_ql)
         _insert_grouped_events(lh_m, lh_events, bar_ql)
@@ -409,25 +392,19 @@ def _adapt_fretted_part(
     target_clef_cls = (
         music21.clef.Bass8vbClef if instrument == Instrument.BASS else music21.clef.Treble8vbClef
     )
-    inst = part.recurse().getElementsByClass(music21.instrument.Instrument).first()
-    existing_transposition = getattr(inst, "transposition", None) if inst is not None else None
     first_clef = part.recurse().getElementsByClass(music21.clef.Clef).first()
-
     pitches = [m for el in iter_playable_notes(part) for m in element_midis(el)]
-    min_pitch = min(pitches) if pitches else None
-    meta = resolve_fretted_meta(part, instrument)
-    written_floor = min(meta.open_string_midi) + meta.capo_fret - spec.transpose_semitones
-
     needs_octave_up = is_sounding_pitch_source or (
-        existing_transposition is None
-        and not isinstance(first_clef, target_clef_cls)
-        and min_pitch is not None
-        and min_pitch < written_floor
+        bool(pitches) and fretted_sounding_shift(part, instrument, pitches=pitches) == 0
     )
-    if needs_octave_up and spec.transpose_semitones != 0:
+    octave_delta = -(spec.transpose_semitones // 12)
+    if needs_octave_up and octave_delta != 0:
         for el in iter_playable_notes(part):
             for p in el.pitches:
-                p.midi -= spec.transpose_semitones
+                if p.octave is not None:
+                    p.octave += octave_delta
+                else:
+                    p.midi -= spec.transpose_semitones
 
     replace_or_insert_initial_clef(
         part,
@@ -452,16 +429,11 @@ def check_and_fit_range(
     spec = INSTRUMENT_SPECS[instrument]
     lo, hi = playable_midi_bounds(
         instrument,
-        resolve_fretted_meta(parts[0], instrument) if instrument in FRETTED_INSTRUMENTS else None,
+        get_guitar_track_meta(parts[0]) if instrument in FRETTED_INSTRUMENTS else None,
     )
 
-    def _sounding_offset(part: music21.stream.Part) -> int:
-        if instrument in FRETTED_INSTRUMENTS and part.atSoundingPitch is False:
-            return spec.transpose_semitones
-        return 0
-
     sounding_midis = [
-        m + _sounding_offset(part)
+        m + (fretted_sounding_shift(part, instrument) if instrument in FRETTED_INSTRUMENTS else 0)
         for part in parts
         for el in iter_playable_notes(part)
         for m in element_midis(el)
@@ -483,7 +455,10 @@ def check_and_fit_range(
             for part in parts:
                 for el in iter_playable_notes(part):
                     for p in el.pitches:
-                        p.midi += shift_st
+                        if p.octave is not None:
+                            p.octave += best_k
+                        else:
+                            p.midi += shift_st
                     el.articulations = [
                         a
                         for a in el.articulations
@@ -576,27 +551,17 @@ def select_and_adapt_parts(
 
     if instrument == Instrument.PIANO:
         if len(chosen_indices) == 1:
-            rh, lh = _split_single_part_piano(parts[chosen_indices[0]])
+            rh_src, lh_src = _split_single_part_piano(parts[chosen_indices[0]])
         else:
-            rh, lh = (
-                ensure_part_staff(
-                    copy.deepcopy(parts[idx]),
-                    f"P1-Staff{staff_idx + 1}",
-                    part_name="Piano",
-                )
-                for staff_idx, idx in enumerate(chosen_indices[:2])
+            rh_src, lh_src = (
+                copy.deepcopy(parts[chosen_indices[0]]),
+                copy.deepcopy(parts[chosen_indices[1]]),
             )
-            for staff_idx, staff in enumerate((rh, lh)):
-                replace_or_insert_initial_clef(
-                    staff,
-                    make_clef("grand", staff_idx),
-                    force_replace=is_sounding_pitch_source,
-                )
-        align_grand_staff_measures(rh, lh)
-        out_score.insert(0, rh)
-        out_score.insert(0, lh)
-        out_score.insert(
-            0, music21.layout.StaffGroup([rh, lh], name="Piano", symbol="brace", barTogether=True)
+        ensure_piano_grand_staff(
+            out_score,
+            rh_src,
+            lh_src,
+            force_replace_clef=is_sounding_pitch_source and len(chosen_indices) > 1,
         )
         return SelectedScore(
             score=out_score,

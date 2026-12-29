@@ -40,11 +40,11 @@ def solve_viterbi_with_cost[S](
             best_cost = float("inf")
             best_i = 0
             for i, prev_s in enumerate(prev_states):
-                c = prev_dp[i] + transition_cost(t, prev_s, cur_s) + u
+                c = prev_dp[i] + transition_cost(t, prev_s, cur_s)
                 if c < best_cost:
                     best_cost = c
                     best_i = i
-            cur_dp.append(best_cost)
+            cur_dp.append(best_cost + u)
             cur_back.append(best_i)
 
         prev_dp = cur_dp

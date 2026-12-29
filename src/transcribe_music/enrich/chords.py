@@ -14,17 +14,17 @@ from transcribe_music.score_utils import (
     element_midis,
     is_playable_note,
     iter_playable_notes,
+    to_sounding_score,
 )
-from transcribe_music.theory import DIATONIC_PCS as _DIATONIC_PCS
 from transcribe_music.theory import (
+    DIATONIC_PCS,
+    STEP_ORDER,
     diatonic_pcs_for_fifths,
+    estimate_ks_key,
     resolve_initial_key,
+    root_name,
 )
 
-_SHARP_ROOT_NAMES = ("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
-_FLAT_ROOT_NAMES = ("C", "D-", "D", "E-", "E", "F", "G-", "G", "A-", "A", "B-", "B")
-_NEUTRAL_ROOT_NAMES = ("C", "C#", "D", "E-", "E", "F", "F#", "G", "A-", "A", "B-", "B")
-_STEP_ORDER = ("C", "D", "E", "F", "G", "A", "B")
 _INTERVAL_TO_STEP_OFFSET: dict[int, int] = {
     0: 0,
     2: 1,
@@ -84,22 +84,6 @@ _UNEXPLAINED_TONE_PENALTY = 0.45
 _DIATONIC_NONCHORD_SCALE = 0.49  # 0.49 * 0.45 ~= 0.22 diatonic vs 0.45 chromatic
 _UNPLAYED_CHROMATIC_PENALTY = 0.06
 _SINGLE_PC_STAY_BONUS = 0.25
-# Krumhansl-Schmuckler major/minor profiles for lightweight rolling local-key polarity
-_KS_MAJOR = (6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88)
-_KS_MINOR = (6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17)
-
-
-def _norm_profile(vals: tuple[float, ...]) -> tuple[float, ...]:
-    mean = sum(vals) / 12.0
-    centered = [v - mean for v in vals]
-    denom = math.hypot(*centered)
-    return tuple(v / denom for v in centered)
-
-
-_KS_MAJOR_N = _norm_profile(_KS_MAJOR)
-_KS_MINOR_N = _norm_profile(_KS_MINOR)
-_MAJOR_FIFTHS = (0, -5, 2, -3, 4, -1, 6, 1, -4, 3, -2, 5)
-_MINOR_FIFTHS = (-3, 4, -1, -6, 1, -4, 3, -2, 5, 0, -5, 2)
 
 
 @dataclass(frozen=True)
@@ -183,27 +167,19 @@ _BASE_TEMPLATES = _build_templates(_BASE_QUALITIES)
 _GUITAR_TEMPLATES = _build_templates(_BASE_QUALITIES + _GUITAR_QUALITIES)
 
 
-def _root_name(pc: int, sharps: int) -> str:
-    if sharps < 0:
-        return _FLAT_ROOT_NAMES[pc % 12]
-    if sharps > 0:
-        return _SHARP_ROOT_NAMES[pc % 12]
-    return _NEUTRAL_ROOT_NAMES[pc % 12]
-
-
 def _spell_chord_bass(root_str: str, root_pc: int, bass_pc: int, sharps: int) -> str:
     """Spell a chord-tone bass strictly from the chord's root spelling and diatonic interval."""
     iv = (bass_pc - root_pc) % 12
     step_off = _INTERVAL_TO_STEP_OFFSET.get(iv)
     if step_off is None or not root_str:
-        return _root_name(bass_pc, sharps)
+        return root_name(bass_pc, sharps)
     root_step = root_str[0]
-    if root_step not in _DIATONIC_PCS:
-        return _root_name(bass_pc, sharps)
-    bass_step = _STEP_ORDER[(_STEP_ORDER.index(root_step) + step_off) % 7]
-    alter = (bass_pc - _DIATONIC_PCS[bass_step] + 6) % 12 - 6
+    if root_step not in DIATONIC_PCS:
+        return root_name(bass_pc, sharps)
+    bass_step = STEP_ORDER[(STEP_ORDER.index(root_step) + step_off) % 7]
+    alter = (bass_pc - DIATONIC_PCS[bass_step] + 6) % 12 - 6
     if abs(alter) > 1:
-        return _root_name(bass_pc, sharps)
+        return root_name(bass_pc, sharps)
     acc = "#" * alter if alter > 0 else "-" * (-alter)
     return f"{bass_step}{acc}"
 
@@ -268,27 +244,10 @@ def _estimate_local_sharps(
     written_sharps: int,
 ) -> int:
     """Detect a strong opposite-polarity local modulation (e.g. F minor inside D major)."""
-    total = sum(pc_weights)
-    if total <= 1e-6:
+    fit = estimate_ks_key(pc_weights)
+    if fit is None:
         return written_sharps
-    mean = total / 12.0
-    centered = [w - mean for w in pc_weights]
-    denom = math.hypot(*centered)
-    if denom <= 1e-6:
-        return written_sharps
-
-    best_corr = -2.0
-    best_fifths = written_sharps
-    for tonic in range(12):
-        maj_c = sum(centered[(tonic + i) % 12] * _KS_MAJOR_N[i] for i in range(12)) / denom
-        if maj_c > best_corr:
-            best_corr = maj_c
-            best_fifths = _MAJOR_FIFTHS[tonic]
-        min_c = sum(centered[(tonic + i) % 12] * _KS_MINOR_N[i] for i in range(12)) / denom
-        if min_c > best_corr:
-            best_corr = min_c
-            best_fifths = _MINOR_FIFTHS[tonic]
-
+    _, _, best_fifths, best_corr = fit
     if best_fifths == 0 or (written_sharps != 0 and (best_fifths > 0) == (written_sharps > 0)):
         return written_sharps
 
@@ -407,10 +366,7 @@ def _extract_note_events(
     score: music21.stream.Score,
 ) -> tuple[list[_NoteEvent], list[float], list[float]]:
     """Extract sorted sounding-pitch playable note events, skipping grace notes."""
-    try:
-        sounding_score = score.toSoundingPitch()
-    except (music21.exceptions21.Music21Exception, ValueError, TypeError):
-        sounding_score = score
+    sounding_score = to_sounding_score(score)
 
     events: list[_NoteEvent] = []
     for el in iter_playable_notes(sounding_score.flatten()):
@@ -674,15 +630,15 @@ def _resolve_adaptive_windows(
     bar_key_pcs: list[frozenset[int]],
     bar_templates: list[_ChordTemplate | None],
     templates: list[_ChordTemplate],
-) -> list[tuple[float, float]]:
+) -> list[tuple[tuple[float, float], _WindowFeatures]]:
     """Split a bar only when meter-aligned sub-windows pass coverage, score, and bass guards."""
-    out: list[tuple[float, float]] = []
+    out: list[tuple[tuple[float, float], _WindowFeatures]] = []
     for idx, spec in enumerate(bar_specs):
         bar_tmpl = bar_templates[idx]
         bar_feat = bar_feats[idx]
         cands = _candidate_bar_splits(spec)
         if bar_tmpl is None or bar_feat.energy < 1e-6 or not cands:
-            out.append((spec.start, spec.end))
+            out.append(((spec.start, spec.end), bar_feat))
             continue
 
         key_pcs = bar_key_pcs[idx]
@@ -691,6 +647,7 @@ def _resolve_adaptive_windows(
         bar_dur = max(1e-6, spec.end - spec.start)
 
         best_parts: list[tuple[float, float]] | None = None
+        best_sub_feats: list[_WindowFeatures] | None = None
         best_metric = -1.0
         for parts in cands:
             sub_feats = _compute_features_by_window(events, onsets, ends_prefix, parts)
@@ -729,8 +686,12 @@ def _resolve_adaptive_windows(
             if metric > best_metric:
                 best_metric = metric
                 best_parts = parts
+                best_sub_feats = sub_feats
 
-        out.extend(best_parts if best_parts is not None else [(spec.start, spec.end)])
+        if best_parts is not None and best_sub_feats is not None:
+            out.extend(zip(best_parts, best_sub_feats, strict=True))
+        else:
+            out.append(((spec.start, spec.end), bar_feat))
     return out
 
 
@@ -744,7 +705,7 @@ def _format_window_label(
 ) -> str | None:
     if tmpl is None:
         return None
-    root_str = _root_name(tmpl.root_pc, sharps)
+    root_str = root_name(tmpl.root_pc, sharps)
     base_symbol = f"{root_str}{tmpl.suffix}"
     bass_pc = feat.opening_bass_pc if feat.opening_bass_pc is not None else feat.overall_bass_pc
     bass_dur = feat.opening_bass_dur if feat.opening_bass_pc is not None else feat.overall_bass_dur
@@ -785,17 +746,28 @@ def _rolling_local_sharps(
     written_sharps: list[int],
     half_span_beats: float = 8.0,
 ) -> list[int]:
+    n = len(windows)
     out: list[int] = []
+    acc = [0.0] * 12
+    left = 0
+    right = 0
     for idx, (ws, we) in enumerate(windows):
         center = 0.5 * (ws + we)
-        acc = [0.0] * 12
-        for j, (js, je) in enumerate(windows):
-            if je < center - half_span_beats or js > center + half_span_beats:
-                continue
-            w_dur = max(0.0, je - js)
+        lo_bound = center - half_span_beats
+        hi_bound = center + half_span_beats
+        while right < n and windows[right][0] <= hi_bound:
+            w_dur = max(0.0, windows[right][1] - windows[right][0])
+            weights = features[right].raw_pc_weights
             for pc in range(12):
-                acc[pc] += features[j].raw_pc_weights[pc] * w_dur
-        out.append(_estimate_local_sharps(acc, written_sharps[idx]))
+                acc[pc] += weights[pc] * w_dur
+            right += 1
+        while left < right and windows[left][1] < lo_bound:
+            w_dur = max(0.0, windows[left][1] - windows[left][0])
+            weights = features[left].raw_pc_weights
+            for pc in range(12):
+                acc[pc] -= weights[pc] * w_dur
+            left += 1
+        out.append(_estimate_local_sharps([max(0.0, v) for v in acc], written_sharps[idx]))
     return out
 
 
@@ -859,11 +831,13 @@ def annotate_chords(
         bar_local_sharps = _rolling_local_sharps(windows, bar_feats, bar_sharps)
         bar_key_pcs = [diatonic_pcs_for_fifths(s) for s in bar_local_sharps]
         bar_decoded = _viterbi_chords(bar_feats, bar_key_pcs, templates=templates)
-        windows = _resolve_adaptive_windows(
+        adaptive = _resolve_adaptive_windows(
             bar_specs, bar_feats, events, onsets, ends_prefix, bar_key_pcs, bar_decoded, templates
         )
-
-    features = _compute_features_by_window(events, onsets, ends_prefix, windows)
+        windows = [w for w, _ in adaptive]
+        features = [f for _, f in adaptive]
+    else:
+        features = _compute_features_by_window(events, onsets, ends_prefix, windows)
     key_contexts = [
         _key_context_at_offset(sig_timeline, fallback_sharps, roman_key, ws) for ws, _ in windows
     ]
@@ -877,7 +851,7 @@ def annotate_chords(
     }
     volta_start_ids = {
         id(first_el)
-        for rb in target_part.recurse().getElementsByClass(music21.spanner.RepeatBracket)
+        for rb in score.recurse().getElementsByClass(music21.spanner.RepeatBracket)
         if (first_el := rb.getFirst()) is not None
     }
 

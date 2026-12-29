@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from itertools import islice, product
 
 import music21
 
@@ -84,29 +83,63 @@ def _chord_poses(
             for s, semi, f, pos, ext, th in _single_candidates(midis[0], open_strings, is_cello)
         ]
 
-    per_note = [_single_candidates(m, open_strings, is_cello) for m in midis]
-    valid: list[_StringPose] = []
-    for combo in islice(product(*per_note), 4096):
-        if len({c[0] for c in combo}) != len(combo):
-            continue
-        positions = [c[3] for c in combo]
-        if max(positions) - min(positions) > 1:
-            continue
-        fingers = [c[2] for c in combo if c[2] != "0"]
-        if len(set(fingers)) != len(fingers):
-            continue
-        valid.append(
-            _StringPose(
-                notes_pose=tuple((s, semi, f) for s, semi, f, _, _, _ in combo),
-                position_base=round(sum(positions) / len(positions)),
-                extended=any(c[4] for c in combo),
-                thumb_mode=any(c[5] for c in combo),
+    per_note = [
+        sorted(_single_candidates(m, open_strings, is_cello), key=lambda c: (c[3], c[0]))
+        for m in midis
+    ]
+    valid: list[tuple[int, _StringPose]] = []
+    used_strings: set[int] = set()
+    used_fingers: set[str] = set()
+    chosen: list[tuple[int, int, str, int, bool, bool]] = []
+    n_notes = len(per_note)
+    nodes_visited = 0
+
+    def _dfs(idx: int, min_pos: int | None, max_pos: int | None) -> None:
+        nonlocal nodes_visited
+        if len(valid) >= 32 or nodes_visited >= 4096:
+            return
+        nodes_visited += 1
+        if idx == n_notes:
+            span = (max_pos - min_pos) if (min_pos is not None and max_pos is not None) else 0
+            pose = _StringPose(
+                notes_pose=tuple((s, semi, f) for s, semi, f, _, _, _ in chosen),
+                position_base=round(sum(c[3] for c in chosen) / n_notes),
+                extended=any(c[4] for c in chosen),
+                thumb_mode=any(c[5] for c in chosen),
+            )
+            valid.append((span, pose))
+            return
+        for cand in per_note[idx]:
+            s_num, _, finger, pos, _, _ = cand
+            if s_num in used_strings:
+                continue
+            if finger != "0" and finger in used_fingers:
+                continue
+            nmin = pos if min_pos is None else min(min_pos, pos)
+            nmax = pos if max_pos is None else max(max_pos, pos)
+            if nmax - nmin > 1:
+                continue
+            used_strings.add(s_num)
+            if finger != "0":
+                used_fingers.add(finger)
+            chosen.append(cand)
+            _dfs(idx + 1, nmin, nmax)
+            chosen.pop()
+            if finger != "0":
+                used_fingers.remove(finger)
+            used_strings.remove(s_num)
+
+    _dfs(0, None, None)
+    if valid:
+        valid.sort(
+            key=lambda item: (
+                item[0],
+                item[1].position_base,
+                item[1].extended,
+                item[1].thumb_mode,
             )
         )
-        if len(valid) >= 16:
-            break
-    if valid:
-        return valid
+        return [pose for _, pose in valid[:16]]
 
     picked = pick_unique_string_candidates(per_note, lambda o: o[0])
     fb = [(o[0], o[1], o[2]) for o in picked]

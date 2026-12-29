@@ -345,6 +345,12 @@ def test_guitar_fingering_tab_locked_tuning_and_chords(tmp_path: Path) -> None:
     apply_fingering_with_meta(raw_s, Instrument.GUITAR)
     assert extract_tab_tags(next(raw_s.recurse().notes)) == ([6], [0])
 
+    # Out-of-range chord (G6 > E6+24) still assigns distinct strings instead of colliding on string 1
+    oov_s = make_part_score(music21.chord.Chord(["B3", "E4", "G6"], quarterLength=4.0))
+    apply_fingering_with_meta(oov_s, Instrument.GUITAR)
+    oov_strings = extract_tab_tags(next(oov_s.recurse().notes))[0]
+    assert len(oov_strings) == 3 and len(set(oov_strings)) == 3
+
     n_pres = music21.note.Note("E3", quarterLength=4.0)
     n_pres.articulations.append(music21.articulations.Fingering("4"))
     s_pres = make_part_score(n_pres, measured=True)

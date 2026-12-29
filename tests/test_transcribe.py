@@ -347,19 +347,25 @@ def test_part_selection_piano_midi_split_and_guitar_adaptation(tmp_path: Path) -
         )
         assert not exact
 
-    # Single-part piano split preserves pickup duration and grace notes without merging into chords
+    # Single-part piano split preserves pickup duration, grace notes, enharmonic spellings, and per-note ties
     p_grace = music21.stream.Part()
     m_pu = music21.stream.Measure(number=0)
     m_pu.insert(0.0, music21.meter.TimeSignature("4/4"))
-    m_pu.append(music21.note.Note("G4", quarterLength=1.0))
+    m_pu.append(music21.note.Note("G-4", quarterLength=1.0))
     m_gr = music21.stream.Measure(number=1)
     m_gr.insert(0.0, music21.note.Note("B4", quarterLength=0.5).getGrace())
-    m_gr.insert(0.0, music21.note.Note("C5", quarterLength=4.0))
+    tied_ch = music21.chord.Chord(["D-4", "F4"], quarterLength=4.0)
+    tied_ch.notes[0].tie = music21.tie.Tie("start")
+    m_gr.insert(0.0, tied_ch)
     p_grace.append([m_pu, m_gr])
     rh_split, _ = _split_single_part_piano(p_grace)
     rh_bars = list(rh_split.getElementsByClass(music21.stream.Measure))
     assert float(rh_bars[0].duration.quarterLength) == 1.0
+    assert rh_bars[0].getElementsByClass(music21.note.Note)[0].pitch.name == "G-"
     assert [n.duration.isGrace for n in rh_bars[1].notes] == [True, False]
+    split_ch = rh_bars[1].getElementsByClass(music21.chord.Chord)[0]
+    assert [n.pitch.name for n in split_ch.notes] == ["D-", "F"]
+    assert [n.tie.type if n.tie else None for n in split_ch.notes] == ["start", None]
 
 
 def test_tuning_key_measure_slice_and_range_fit() -> None:
@@ -451,8 +457,8 @@ def test_tuning_key_measure_slice_and_range_fit() -> None:
     pk_ks = pk_bars[0].getElementsByClass(music21.key.KeySignature).first()
     assert pk_ks is not None and pk_ks.sharps == 1
 
-    # Range check warns on out-of-range notes and --fit-range shifts octaves to fit Violin
-    low_vln = make_part_score(*make_notes(("G2", "A2", "B2", "D3")), measured=True)
+    # Range check warns on out-of-range notes and --fit-range shifts octaves preserving flat spelling
+    low_vln = make_part_score(*make_notes(("G2", "A-2", "B-2", "D-3")), measured=True)
     warn_only: list[str] = []
     check_and_fit_range(
         copy.deepcopy(low_vln), Instrument.VIOLIN, fit_range=False, warnings=warn_only
@@ -464,9 +470,17 @@ def test_tuning_key_measure_slice_and_range_fit() -> None:
     assert any("Shifted Violin part +12 semitones" in w for w in warn_fit)
     assert [n.pitch.nameWithOctave for n in low_vln.parts[0].recurse().notes] == [
         "G3",
-        "A3",
-        "B3",
-        "D4",
+        "A-3",
+        "B-3",
+        "D-4",
+    ]
+
+    # Fretted 8vb octave shift also preserves flat spellings (Db, Gb)
+    flat_gtr = make_part_score(*make_notes(("G-2", "D-3")), measured=True)
+    gtr_sel = select_and_adapt_parts(flat_gtr, Instrument.GUITAR, is_sounding_pitch_source=True)
+    assert [n.pitch.nameWithOctave for n in gtr_sel.score.parts[0].recurse().notes] == [
+        "G-3",
+        "D-4",
     ]
 
 

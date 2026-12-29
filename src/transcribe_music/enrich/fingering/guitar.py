@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from itertools import islice, product
 from typing import Literal
 
 import music21
@@ -13,7 +12,7 @@ from transcribe_music.enrich.fingering.viterbi import (
     pick_unique_string_candidates,
     solve_viterbi_with_cost,
 )
-from transcribe_music.models import FRETTED_INSTRUMENTS, INSTRUMENT_SPECS, Instrument
+from transcribe_music.models import FRETTED_INSTRUMENTS, Instrument
 from transcribe_music.score_utils import (
     element_midis,
     extract_tab_tags,
@@ -21,6 +20,7 @@ from transcribe_music.score_utils import (
 )
 from transcribe_music.theory import (
     GuitarTrackMeta,
+    fretted_sounding_shift,
     resolve_fretted_meta,
     set_guitar_track_meta,
 )
@@ -127,28 +127,47 @@ def _chord_poses(
     effective_open_midi: tuple[int, ...],
 ) -> list[_GuitarPose]:
     """Generate playable guitar chord voicings (distinct strings, <= 4 fret span)."""
-    per_note_opts = [_single_note_candidates(m, effective_open_midi) for m in sounding_midis]
-    if any(not opts for opts in per_note_opts):
-        return [
-            _pose_from_note_tuples(
-                [
-                    _single_note_poses(m, effective_open_midi)[0].notes_pose[0]
-                    for m in sounding_midis
-                ]
-            )
-        ]
+    lo_open = min(effective_open_midi)
+    hi_fret = max(effective_open_midi) + _MAX_FRET
+    per_note_opts = [
+        sorted(
+            _single_note_candidates(min(max(m, lo_open), hi_fret), effective_open_midi),
+            key=lambda c: (c[1], c[0]),
+        )
+        for m in sounding_midis
+    ]
 
     valid: list[_GuitarPose] = []
-    for combo in islice(product(*per_note_opts), 4096):
-        strings = [s for s, _ in combo]
-        if len(set(strings)) != len(strings):
-            continue
-        frets = [f for _, f in combo if f > 0]
-        if frets and max(frets) - min(frets) > 4:
-            continue
-        valid.append(_assign_chord_fingers(combo))
-        if len(valid) >= 24:
-            break
+    used_strings: set[int] = set()
+    chosen: list[tuple[int, int]] = []
+    n_notes = len(per_note_opts)
+    nodes_visited = 0
+
+    def _dfs(idx: int, min_f: int | None, max_f: int | None) -> None:
+        nonlocal nodes_visited
+        if len(valid) >= 64 or nodes_visited >= 4096:
+            return
+        nodes_visited += 1
+        if idx == n_notes:
+            valid.append(_assign_chord_fingers(chosen))
+            return
+        for s_num, fret in per_note_opts[idx]:
+            if s_num in used_strings:
+                continue
+            if fret > 0:
+                nmin = fret if min_f is None else min(min_f, fret)
+                nmax = fret if max_f is None else max(max_f, fret)
+                if nmax - nmin > 4:
+                    continue
+            else:
+                nmin, nmax = min_f, max_f
+            used_strings.add(s_num)
+            chosen.append((s_num, fret))
+            _dfs(idx + 1, nmin, nmax)
+            chosen.pop()
+            used_strings.remove(s_num)
+
+    _dfs(0, None, None)
 
     if not valid:
         picked = pick_unique_string_candidates(per_note_opts, lambda c: c[0])
@@ -192,24 +211,11 @@ def annotate_fretted_fingering(
     if not elements:
         return score, None
 
-    spec = INSTRUMENT_SPECS[instrument]
     meta = resolve_fretted_meta(part, instrument)
     open_strings, authored_capo = meta.open_string_midi, meta.capo_fret
 
-    first_clef = part.recurse().getElementsByClass(music21.clef.Clef).first()
-    is_written_8vb = part.atSoundingPitch is False or isinstance(
-        first_clef, (music21.clef.Treble8vbClef, music21.clef.Bass8vbClef)
-    )
-    if is_written_8vb:
-        transpose = spec.transpose_semitones
-    elif part.atSoundingPitch is True or (
-        instrument == Instrument.GUITAR and isinstance(first_clef, music21.clef.BassClef)
-    ):
-        transpose = 0
-    else:
-        pitches = [m for el in elements for m in element_midis(el)]
-        written_floor = min(open_strings) + authored_capo + 12
-        transpose = 0 if pitches and min(pitches) < written_floor else spec.transpose_semitones
+    pitches = [m for el in elements for m in element_midis(el)]
+    transpose = fretted_sounding_shift(part, instrument, pitches=pitches)
 
     sounding_events = [[m + transpose for m in element_midis(el)] for el in elements]
     min_sounding = min((m for ev in sounding_events for m in ev), default=min(open_strings))
