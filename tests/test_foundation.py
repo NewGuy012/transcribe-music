@@ -110,6 +110,19 @@ def test_pdf_rasterization_and_missing_extra_hint(
         render_pdf_pages(pdf_path, tmp_path / "bad_dpi", dpi=50)
     pages = render_pdf_pages(pdf_path, tmp_path / "pages", dpi=150)
     assert len(pages) == 2 and all(p.exists() and p.suffix == ".png" for p in pages)
+    import struct
+    import zlib
+
+    png_bytes = pages[0].read_bytes()
+    assert png_bytes[:8] == b"\x89PNG\r\n\x1a\n"
+    ihdr_len, ihdr_tag = struct.unpack_from(">I4s", png_bytes, 8)
+    assert ihdr_tag == b"IHDR" and ihdr_len == 13
+    w, h, bit_depth, color_type = struct.unpack_from(">IIBB", png_bytes, 16)
+    assert (w, h, bit_depth, color_type) == (1275, 1651, 8, 2)
+    idat_len, idat_tag = struct.unpack_from(">I4s", png_bytes, 8 + 12 + ihdr_len)
+    assert idat_tag == b"IDAT"
+    raw_scanlines = zlib.decompress(png_bytes[8 + 12 + ihdr_len + 8 :][:idat_len])
+    assert len(raw_scanlines) == h * (1 + w * 3)
 
     with monkeypatch.context() as mp:
         mp.setattr(omr_mod, "_MAX_PDF_PAGES", 1)

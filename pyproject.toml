@@ -14,7 +14,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-pdf = ["pypdfium2", "pillow"]
+pdf = ["pypdfium2"]
 gp = ["pyguitarpro"]
 
 [dependency-groups]

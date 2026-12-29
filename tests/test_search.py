@@ -486,6 +486,8 @@ def test_pdmx_sqlite_sync_search_extract_and_security(tmp_path: Path) -> None:
             extract_pdmx_member(pdmx_dir, unsafe, tmp_path / "out.mxl")
     with pytest.raises(ValueError, match="not a regular file"):
         extract_pdmx_member(pdmx_dir, "mxl/evil_link.mxl", tmp_path / "out.mxl")
+    with pytest.raises(ValueError, match="not a regular file"):
+        io_mod.extract_bounded_tar_archive(pdmx_dir / "mxl.tar.gz", tmp_path / "tar_out")
 
 
 def test_guitar_search_and_dadagp_sqlite_catalog(
@@ -548,6 +550,9 @@ def test_guitar_search_and_dadagp_sqlite_catalog(
     status = sync_gp_catalog(cache_dir=cache_dir, gp_dir=gp_dir)
     assert status.db_exists is True and status.score_count == 3
     assert get_gp_catalog_status(cache_dir).score_count == 3
+    with monkeypatch.context() as mp:
+        mp.setattr(gp_mod, "MAX_ARCHIVE_ENTRIES", 1)
+        assert len(gp_mod._collect_gp_entries(gp_dir)) == 3  # 1 file + max 1 tar + max 1 zip
 
     for q, expected_ext, expected_bytes in (
         ("Metallica Nothing-Else", ".gp5", b"GP5RAW"),

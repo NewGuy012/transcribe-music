@@ -24,6 +24,7 @@ from transcribe_music.score_utils import (
     element_midis,
     is_power_of_two,
     mark_tie,
+    split_tuplet_interval,
     try_int,
 )
 from transcribe_music.theory import GuitarTrackMeta, set_guitar_track_meta
@@ -249,7 +250,10 @@ def _build_gp_score(
                     offset_ql += ql
 
                 if offset_ql < bar_ql:
-                    target.insert(offset_ql, music21.note.Rest(quarterLength=bar_ql - offset_ql))
+                    for seg_start, seg_end in split_tuplet_interval(offset_ql, bar_ql):
+                        target.insert(
+                            seg_start, music21.note.Rest(quarterLength=seg_end - seg_start)
+                        )
 
                 prev_el_by_voice[v_idx] = prev_el
                 pending_by_voice[v_idx] = (pend_hop, pend_slide, prev_pm)
@@ -474,36 +478,37 @@ def _decompress_bcfz(raw: bytes, *, max_bytes: int = MAX_MEMBER_BYTES) -> bytes 
         raise ValueError(f"GPX BCFZ payload exceeds {max_bytes} byte safety limit.")
 
     byte_pos = 8
-    bit_pos = 0
     raw_len = len(raw)
-
-    def _read_bit() -> int:
-        nonlocal byte_pos, bit_pos
-        if byte_pos >= raw_len:
-            raise EOFError
-        val = (raw[byte_pos] >> (7 - bit_pos)) & 1
-        bit_pos += 1
-        if bit_pos == 8:
-            bit_pos = 0
-            byte_pos += 1
-        return val
+    bit_buf = 0
+    bit_cnt = 0
 
     def _read_bits(count: int) -> int:
-        val = 0
-        for _ in range(count):
-            val = (val << 1) | _read_bit()
+        nonlocal byte_pos, bit_buf, bit_cnt
+        if count == 0:
+            return 0
+        while bit_cnt < count:
+            if byte_pos >= raw_len:
+                raise EOFError
+            bit_buf = (bit_buf << 8) | raw[byte_pos]
+            byte_pos += 1
+            bit_cnt += 8
+        bit_cnt -= count
+        val = (bit_buf >> bit_cnt) & ((1 << count) - 1)
+        bit_buf &= (1 << bit_cnt) - 1
         return val
 
     def _read_bits_reversed(count: int) -> int:
-        val = 0
-        for idx in range(count):
-            val |= _read_bit() << idx
-        return val
+        val = _read_bits(count)
+        out_val = 0
+        for _ in range(count):
+            out_val = (out_val << 1) | (val & 1)
+            val >>= 1
+        return out_val
 
     out = bytearray()
     try:
         while len(out) < expected_len:
-            if _read_bit() == 1:
+            if _read_bits(1) == 1:
                 word_size = _read_bits(4)
                 offset = _read_bits_reversed(word_size)
                 length = _read_bits_reversed(word_size)

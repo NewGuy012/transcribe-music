@@ -655,6 +655,43 @@ def test_pdf_omr_audiveris_and_guitar_tab_guard(
     _, _, tab_only_warns = run_pdf_omr(pdf_path, tmp_path / "w_tabonly", Instrument.GUITAR, dpi=150)
     assert any("TAB or unrecognized staves" in w for w in tab_only_warns)
 
+    # _build_homr_command does not pin host Python version for uvx homr
+    from transcribe_music.transcribe.omr_pdf import _build_homr_command, stitch_musicxml_pages
+
+    with monkeypatch.context() as mp:
+        mp.setattr("shutil.which", lambda name: "/usr/local/bin/uvx" if name == "uvx" else None)
+        uvx_cmd = _build_homr_command([tmp_path / "p1.png"])
+        assert "--python" not in uvx_cmd and "homr[cpu]==1.0.0" in uvx_cmd
+
+    # stitch_musicxml_pages strips unchanged courtesy key/time sigs and pads late-appearing parts
+    p1_xml = tmp_path / "st_p1.musicxml"
+    p2_xml = tmp_path / "st_p2.musicxml"
+    make_part_score(
+        *make_notes(("C4", "D4", "E4", "F4")),
+        clef=music21.clef.TrebleClef(),
+        time_sig="4/4",
+        key_fifths=1,
+        measured=True,
+    ).write("musicxml", fp=str(p1_xml))
+    s_p2 = music21.stream.Score()
+    for pitches in (("G4", "A4", "B4", "C5"), ("C3", "D3", "E3", "F3")):
+        pt = music21.stream.Part()
+        pt.insert(0, music21.clef.TrebleClef())
+        pt.insert(0, music21.meter.TimeSignature("4/4"))
+        pt.insert(0, music21.key.KeySignature(1))
+        for n in make_notes(pitches):
+            pt.append(n)
+        pt.makeMeasures(inPlace=True)
+        s_p2.insert(0, pt)
+    s_p2.write("musicxml", fp=str(p2_xml))
+    stitched = stitch_musicxml_pages([p1_xml, p2_xml], Instrument.PIANO)
+    assert len(stitched.parts) == 2
+    p0_m2 = list(stitched.parts[0].getElementsByClass(music21.stream.Measure))[1]
+    assert not list(p0_m2.getElementsByClass(music21.key.KeySignature))
+    assert not list(p0_m2.getElementsByClass(music21.meter.TimeSignature))
+    p1_bars = list(stitched.parts[1].getElementsByClass(music21.stream.Measure))
+    assert len(p1_bars) == 2 and len(list(p1_bars[0].notes)) == 0
+
 
 def test_pdf_omr_overfull_measure_recovery(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     # 8-beat merged OMR bar in 4/4 (plus bar-crossing tied note) recovers under repair_overflows=True

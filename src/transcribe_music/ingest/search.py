@@ -13,6 +13,7 @@ import urllib.error
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import suppress
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -78,6 +79,40 @@ _SOURCE_BIAS: dict[str, float] = {
 
 _DEFAULT_INDEX_TTL_SEC = 86_400
 _REQUEST_TIMEOUT_SEC = 7.0
+_REMOTE_SOURCES: tuple[tuple[str, str], ...] = (
+    ("openscore_orchestra", "_fetch_openscore_orchestra_index"),
+    ("openscore_lieder", "_fetch_openscore_lieder_index"),
+    ("openscore_stringquartets", "_fetch_openscore_sq_index"),
+    ("when_in_rome", "_fetch_when_in_rome_index"),
+    ("gp_classical_guitar", "_fetch_gp_classical_guitar_index"),
+)
+
+
+@dataclass(frozen=True)
+class _SearchCandidate:
+    result: ScoreSearchResult
+    source_bonus: float = 0.0
+
+
+def _record_to_candidate(rec: dict[str, Any]) -> _SearchCandidate:
+    return _SearchCandidate(
+        result=ScoreSearchResult(
+            title=str(rec["title"]),
+            composer=rec.get("composer"),
+            format_ext=str(rec.get("format_ext", "")).lower(),
+            source=str(rec["source"]),
+            filename=str(rec["filename"]),
+            download_url=rec.get("download_url"),
+            edition_note=rec.get("edition_note"),
+            local_corpus_path=rec.get("local_corpus_path"),
+            pdmx_dir=rec.get("pdmx_dir"),
+            pdmx_member=rec.get("pdmx_member"),
+            gp_dir=rec.get("gp_dir"),
+            gp_member=rec.get("gp_member"),
+        ),
+        source_bonus=float(rec.get("source_bonus", 0.0) or 0.0),
+    )
+
 
 _OPENSCORE_LIEDER_INDEX_URL = (
     "https://raw.githubusercontent.com/OpenScore/Lieder/main/data/corpus_conversion.json"
@@ -423,7 +458,7 @@ def _effective_format_priority(ext: str, guitar_intent: bool, default: float = 0
 
 
 def _score_candidate(
-    record: dict[str, Any],
+    candidate: _SearchCandidate,
     q_norm: str,
     q_tokens: list[str],
     *,
@@ -433,13 +468,14 @@ def _score_candidate(
     if not q_tokens:
         return 0.0
 
-    title_norm = _normalize_text(str(record.get("title", "")))
-    composer_norm = _normalize_text(str(record.get("composer") or ""))
-    filename_norm = _normalize_text(str(record.get("filename", "")))
-    edition_norm = _normalize_text(str(record.get("edition_note") or ""))
-    corpus_path_norm = _normalize_text(str(record.get("local_corpus_path") or ""))
-    ext = str(record.get("format_ext", "")).lower()
-    source = str(record.get("source", ""))
+    item = candidate.result
+    title_norm = _normalize_text(item.title)
+    composer_norm = _normalize_text(item.composer or "")
+    filename_norm = _normalize_text(item.filename)
+    edition_norm = _normalize_text(item.edition_note or "")
+    corpus_path_norm = _normalize_text(item.local_corpus_path or "")
+    ext = item.format_ext
+    source = item.source
 
     haystack = (
         f"{title_norm} {composer_norm} {filename_norm} {edition_norm} {corpus_path_norm}".strip()
@@ -494,7 +530,7 @@ def _score_candidate(
     score += 2.0 * (title_hits / max(1, len(title_words)))
     score += 18.0 * fmt_prio
     score += _SOURCE_BIAS.get(source, 0.0)
-    score += float(record.get("source_bonus", 0.0) or 0.0)
+    score += candidate.source_bonus
 
     if guitar_intent:
         if (
@@ -555,33 +591,10 @@ def search_digital_scores(
     guitar_intent = _is_guitar_intent(q_tokens, instrument)
 
     tasks: list[Callable[[], list[dict[str, Any]]]] = [
-        lambda: _load_or_fetch_index(
-            cache_dir,
-            "openscore_orchestra",
-            _fetch_openscore_orchestra_index,
-            allow_network=include_remote,
-        ),
-        lambda: _load_or_fetch_index(
-            cache_dir,
-            "openscore_lieder",
-            _fetch_openscore_lieder_index,
-            allow_network=include_remote,
-        ),
-        lambda: _load_or_fetch_index(
-            cache_dir,
-            "openscore_stringquartets",
-            _fetch_openscore_sq_index,
-            allow_network=include_remote,
-        ),
-        lambda: _load_or_fetch_index(
-            cache_dir, "when_in_rome", _fetch_when_in_rome_index, allow_network=include_remote
-        ),
-        lambda: _load_or_fetch_index(
-            cache_dir,
-            "gp_classical_guitar",
-            _fetch_gp_classical_guitar_index,
-            allow_network=include_remote,
-        ),
+        lambda n=name, attr=fetcher_attr: _load_or_fetch_index(
+            cache_dir, n, globals()[attr], allow_network=include_remote
+        )
+        for name, fetcher_attr in _REMOTE_SOURCES
     ]
     if include_local:
         tasks.append(lambda: _search_music21_corpus(clean_query))
@@ -622,31 +635,15 @@ def search_digital_scores(
 
     scored_candidates: list[ScoreSearchResult] = []
     for rec in raw_records:
-        ext = str(rec.get("format_ext", "")).lower()
-        if ext not in allowed_exts:
+        candidate = _record_to_candidate(rec)
+        if candidate.result.format_ext not in allowed_exts:
             continue
         score = _score_candidate(
-            rec, q_norm, q_tokens, instrument=instrument, guitar_intent=guitar_intent
+            candidate, q_norm, q_tokens, instrument=instrument, guitar_intent=guitar_intent
         )
         if score <= 0.0:
             continue
-        scored_candidates.append(
-            ScoreSearchResult(
-                title=str(rec["title"]),
-                composer=rec.get("composer"),
-                format_ext=ext,
-                source=str(rec["source"]),
-                filename=str(rec["filename"]),
-                download_url=rec.get("download_url"),
-                edition_note=rec.get("edition_note"),
-                local_corpus_path=rec.get("local_corpus_path"),
-                pdmx_dir=rec.get("pdmx_dir"),
-                pdmx_member=rec.get("pdmx_member"),
-                gp_dir=rec.get("gp_dir"),
-                gp_member=rec.get("gp_member"),
-                score=score,
-            )
-        )
+        scored_candidates.append(replace(candidate.result, score=score))
 
     scored_candidates.sort(
         key=lambda r: (r.score, _effective_format_priority(r.format_ext, guitar_intent)),

@@ -5,7 +5,6 @@ from __future__ import annotations
 import csv
 import logging
 import sqlite3
-import tarfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -14,6 +13,7 @@ from transcribe_music.ingest._io import (
     atomic_write_bytes,
     copy_file_safe,
     download_https_stream,
+    extract_bounded_tar_archive,
     normalize_ascii,
     prepare_catalog_dir,
     read_bounded_tar_member,
@@ -21,7 +21,7 @@ from transcribe_music.ingest._io import (
     safe_resolve_member_path,
     tokenize_ascii_query,
 )
-from transcribe_music.models import Instrument
+from transcribe_music.models import INSTRUMENT_SPECS, Instrument
 from transcribe_music.storage import atomic_sqlite, count_sqlite_rows, open_sqlite
 
 logger = logging.getLogger(__name__)
@@ -193,8 +193,7 @@ def build_pdmx_sqlite(
 
 
 def _extract_full_archive(archive_path: Path, dest_dir: Path) -> None:
-    with tarfile.open(archive_path, "r:gz") as tf:
-        tf.extractall(dest_dir, filter="data")
+    extract_bounded_tar_archive(archive_path, dest_dir)
 
 
 def sync_pdmx(
@@ -312,14 +311,9 @@ def search_pdmx_catalog(
         logger.debug("PDMX SQLite query failed: %s", exc)
         return []
 
-    _inst_kw_map: dict[Instrument, tuple[str, ...]] = {
-        Instrument.GUITAR: ("guitar", "gtr"),
-        Instrument.BASS: ("bass", "electric bass", "contrabass"),
-        Instrument.VIOLA: ("viola", "alto"),
-    }
-    inst_keywords: tuple[str, ...] = (
-        _inst_kw_map.get(instrument, (instrument.value,)) if instrument is not None else ()
-    )
+    spec = INSTRUMENT_SPECS[instrument] if instrument is not None else None
+    inst_keywords: tuple[str, ...] = spec.keywords if spec is not None else ()
+    inst_false_pos: tuple[str, ...] = spec.false_positive_keywords if spec is not None else ()
 
     records: list[dict[str, Any]] = []
     for (
@@ -341,7 +335,11 @@ def search_pdmx_catalog(
             candidates.append((".mid", str(mid_rel), mid_ready))
 
         inst_meta_lower = f"{tracks or ''} {tags or ''}".lower()
-        has_inst_match = bool(inst_keywords and any(kw in inst_meta_lower for kw in inst_keywords))
+        has_inst_match = bool(
+            inst_keywords
+            and not any(fp in inst_meta_lower for fp in inst_false_pos)
+            and any(kw in inst_meta_lower for kw in inst_keywords)
+        )
 
         for ext, rel_path, archive_ready in candidates:
             if not archive_ready and not include_unsynced_pdmx:

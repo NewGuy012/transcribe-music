@@ -190,9 +190,14 @@ def load_digital_score(
         supported = ", ".join(sorted(DIGITAL_EXTENSIONS))
         raise ValueError(f"Unsupported digital score format {suffix!r}. Supported: {supported}")
 
-    if suffix in {".mxl", ".capx", ".mscz", ".gp"}:
+    if suffix in {".mxl", ".capx", ".mscz"}:
         if zipfile.is_zipfile(src):
             check_zip_safety(src, check_xml=True)
+        else:
+            parse_safe_xml(src.read_bytes(), src.name, allow_doctype=True, build_tree=False)
+    elif suffix == ".gp":
+        if zipfile.is_zipfile(src):
+            check_zip_safety(src, check_xml=False)
         else:
             parse_safe_xml(src.read_bytes(), src.name, allow_doctype=True, build_tree=False)
     elif suffix in {".xml", ".musicxml", ".mei", ".mscx"}:
@@ -213,6 +218,8 @@ def load_digital_score(
             return LoadedDigitalScore(score, "gpif", suffix.lstrip("."), True, warnings)
 
     if suffix in (MUSESCORE_EXTENSIONS | MUSESCORE_GP_EXTENSIONS):
+        if suffix == ".gp" and zipfile.is_zipfile(src):
+            check_zip_safety(src, check_xml=True)
         return _load_musescore_file(src)
     if suffix in CAPELLA_EXTENSIONS:
         return _load_capella_file(src)

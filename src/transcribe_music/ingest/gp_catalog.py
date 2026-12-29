@@ -15,6 +15,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from transcribe_music.ingest._io import (
+    MAX_ARCHIVE_ENTRIES,
     atomic_write_bytes,
     copy_file_safe,
     download_https_stream,
@@ -158,7 +159,10 @@ def _collect_gp_entries(
         elif name_l.endswith((".tar.gz", ".tgz")):
             try:
                 with tarfile.open(path, "r:gz") as tf:
-                    for member in tf.getmembers():
+                    for idx, member in enumerate(tf):
+                        if idx >= MAX_ARCHIVE_ENTRIES:
+                            logger.debug("Stopped scanning %s at entry limit", path)
+                            break
                         if not member.isfile():
                             continue
                         if (clean_m := _safe_archive_member_name(member.name)) is None:
@@ -171,7 +175,10 @@ def _collect_gp_entries(
         elif ext == ".zip":
             try:
                 with zipfile.ZipFile(path, "r") as zf:
-                    for info in zf.infolist():
+                    for idx, info in enumerate(zf.infolist()):
+                        if idx >= MAX_ARCHIVE_ENTRIES:
+                            logger.debug("Stopped scanning %s at entry limit", path)
+                            break
                         if info.is_dir() or is_zip_symlink(info):
                             continue
                         if (clean_m := _safe_archive_member_name(info.filename)) is None:

@@ -20,20 +20,18 @@ import xml.etree.ElementTree as ET
 import zipfile
 from collections.abc import Callable, Generator, Iterator
 from contextlib import contextmanager
-from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Any, NoReturn
 from urllib.parse import urlparse
 from xml.parsers import expat
 
-try:
-    _PKG_VERSION = version("transcribe-music")
-except PackageNotFoundError:
-    _PKG_VERSION = "0.3.0"
+from transcribe_music.models import PACKAGE_VERSION
 
-USER_AGENT = f"transcribe-music/{_PKG_VERSION} (+https://github.com/transcribe-music)"
+USER_AGENT = f"transcribe-music/{PACKAGE_VERSION} (+https://github.com/transcribe-music)"
 MAX_MEMBER_BYTES = 50 * 1024 * 1024
-_MAX_ZIP_MEMBERS = 1000
+MAX_ZIP_MEMBERS = 1000
+MAX_ARCHIVE_ENTRIES = 250_000
+_MAX_TAR_EXTRACT_BYTES = 10 * 1024 * 1024 * 1024
 _MAX_REDIRECTS = 5
 _NUMERIC_HOST_RE = re.compile(r"(?:0x[0-9a-f]+|0[0-7]+|\d+)(?:\.(?:0x[0-9a-f]+|0[0-7]+|\d+)){0,3}")
 _XML_EXTS = frozenset({".xml", ".musicxml", ".mei", ".mscx", ".gpif"})
@@ -419,6 +417,43 @@ def read_bounded_tar_member(
     raise FileNotFoundError(f"Member '{clean_rel}' not found inside {tar_path}")
 
 
+def extract_bounded_tar_archive(
+    archive_path: Path,
+    dest_dir: Path,
+    *,
+    max_entries: int = 500_000,
+    max_member_bytes: int = MAX_MEMBER_BYTES,
+    max_total_bytes: int = _MAX_TAR_EXTRACT_BYTES,
+) -> None:
+    """Safely extract regular files from a `.tar.gz` archive with entry and size bounds."""
+    dest_resolved = Path(dest_dir).resolve()
+    dest_resolved.mkdir(parents=True, exist_ok=True)
+    total_bytes = 0
+    entry_count = 0
+    with tarfile.open(archive_path, "r:gz") as tf:
+        for member in tf:
+            entry_count += 1
+            if entry_count > max_entries:
+                raise ValueError(
+                    f"{archive_path.name} exceeds {max_entries} archive entry safety limit."
+                )
+            if member.isdir():
+                continue
+            if not member.isfile():
+                raise ValueError(f"Archive entry '{member.name}' is not a regular file.")
+            if member.size > max_member_bytes or total_bytes + member.size > max_total_bytes:
+                raise ValueError(f"{archive_path.name} exceeds uncompressed size safety limit.")
+            _, _, target = safe_resolve_member_path(dest_resolved, member.name)
+            extracted = tf.extractfile(member)
+            if extracted is None:
+                continue
+            data = extracted.read(max_member_bytes + 1)
+            if len(data) > max_member_bytes or total_bytes + len(data) > max_total_bytes:
+                raise ValueError(f"{archive_path.name} exceeds uncompressed size safety limit.")
+            total_bytes += len(data)
+            atomic_write_bytes(target, data)
+
+
 def is_zip_symlink(info: zipfile.ZipInfo) -> bool:
     return stat.S_ISLNK(info.external_attr >> 16)
 
@@ -436,8 +471,8 @@ def check_zip_safety(
     total = 0
     with zipfile.ZipFile(zip_path, "r") as zf:
         infos = zf.infolist()
-        if len(infos) > _MAX_ZIP_MEMBERS:
-            raise ValueError(f"{zip_path.name} exceeds {_MAX_ZIP_MEMBERS} ZIP entry safety limit.")
+        if len(infos) > MAX_ZIP_MEMBERS:
+            raise ValueError(f"{zip_path.name} exceeds {MAX_ZIP_MEMBERS} ZIP entry safety limit.")
         for info in infos:
             if is_zip_symlink(info):
                 raise ValueError(

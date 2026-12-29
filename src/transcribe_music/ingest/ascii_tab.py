@@ -15,13 +15,12 @@ from transcribe_music.score_utils import (
     fill_stream_rest_gaps,
     is_power_of_two,
 )
-from transcribe_music.theory import GuitarTrackMeta, set_guitar_track_meta
+from transcribe_music.theory import DIATONIC_PCS, GuitarTrackMeta, set_guitar_track_meta
 
 _TAB_LINE_RE = re.compile(
     r"^\s*(?P<label>[A-Ga-g][#b]?\d?)\s*[:|]\s*(?P<body>[-0-9hHpPbBrRxX/\\~^()*.\s|]+)\s*$"
 )
 _HEADER_RE = re.compile(r"^\s*(?P<key>[A-Za-z]+)\s*:\s*(?P<val>.+?)\s*$")
-_BASE_PC: dict[str, int] = {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}
 
 
 def _parse_pitch_label(token: str) -> tuple[int, int | None]:
@@ -29,7 +28,7 @@ def _parse_pitch_label(token: str) -> tuple[int, int | None]:
     if not m:
         raise ValueError(f"Unrecognized string tuning label: {token!r}")
     acc = 1 if m.group(2) == "#" else (-1 if m.group(2).lower() == "b" else 0)
-    pc = (_BASE_PC[m.group(1).upper()] + acc) % 12
+    pc = (DIATONIC_PCS[m.group(1).upper()] + acc) % 12  # ty: ignore[invalid-argument-type]
     return pc, (int(m.group(3)) if m.group(3) is not None else None)
 
 

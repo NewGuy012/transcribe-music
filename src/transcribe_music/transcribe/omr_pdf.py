@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import copy
 import shutil
-import sys
+import struct
+import zlib
+from fractions import Fraction
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import music21
 
@@ -20,6 +22,46 @@ from transcribe_music.score_utils import (
 )
 
 _MAX_PDF_PAGES = 200
+
+
+def _png_chunk(tag: bytes, payload: bytes) -> bytes:
+    crc = zlib.crc32(tag)
+    crc = zlib.crc32(payload, crc) & 0xFFFFFFFF
+    return struct.pack(">I", len(payload)) + tag + payload + struct.pack(">I", crc)
+
+
+def _write_bitmap_png(dest: Path, bitmap: Any) -> None:
+    """Encode a pypdfium2 RGB/RGBX/grayscale bitmap directly to an opaque 8-bit PNG."""
+    width = int(bitmap.width)
+    height = int(bitmap.height)
+    stride = int(bitmap.stride)
+    channels = int(bitmap.n_channels)
+    if width <= 0 or height <= 0 or channels not in (1, 3, 4):
+        raise ValueError(f"Unsupported PDF bitmap layout: {width}x{height} ({channels} ch)")
+
+    row_bytes = width * channels
+    buf = memoryview(bitmap.buffer)
+    raw = bytearray()
+    for y in range(height):
+        start = y * stride
+        row = buf[start : start + row_bytes]
+        raw.append(0)  # PNG filter type 0 (None)
+        if channels == 4:
+            rgb_row = bytearray(row)
+            del rgb_row[3::4]
+            raw.extend(rgb_row)
+        else:
+            raw.extend(row)
+
+    color_type = 0 if channels == 1 else 2  # Grayscale or RGB
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, color_type, 0, 0, 0)
+    png = (
+        b"\x89PNG\r\n\x1a\n"
+        + _png_chunk(b"IHDR", ihdr)
+        + _png_chunk(b"IDAT", zlib.compress(bytes(raw), level=1))
+        + _png_chunk(b"IEND", b"")
+    )
+    dest.write_bytes(png)
 
 
 def render_pdf_pages(
@@ -62,10 +104,10 @@ def render_pdf_pages(
             )
         for idx, page in enumerate(doc, start=1):
             try:
-                bitmap = page.render(scale=scale)
+                bitmap = page.render(scale=scale, rev_byteorder=True)
                 try:
                     page_path = out_dir / f"page_{idx:03d}.png"
-                    bitmap.to_pil().convert("RGB").save(str(page_path))
+                    _write_bitmap_png(page_path, bitmap)
                     image_paths.append(page_path)
                 finally:
                     bitmap.close()
@@ -106,9 +148,11 @@ def resolve_omr_backend(
     return "audiveris" if _find_audiveris_executable() is not None else "homr"
 
 
-def _run_audiveris_batch(pdf_path: Path, work_dir: Path) -> list[Path]:
-    audiveris_bin = _find_audiveris_executable()
-    if audiveris_bin is None:
+def _run_audiveris_batch(
+    pdf_path: Path, work_dir: Path, audiveris_bin: str | None = None
+) -> list[Path]:
+    resolved_bin = audiveris_bin or _find_audiveris_executable()
+    if resolved_bin is None:
         raise RuntimeError(
             "Audiveris CLI executable not found. Install Audiveris or use --omr-backend homr."
         )
@@ -119,7 +163,7 @@ def _run_audiveris_batch(pdf_path: Path, work_dir: Path) -> list[Path]:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     cmd = [
-        audiveris_bin,
+        resolved_bin,
         "-batch",
         "-transcribe",
         "-export",
@@ -166,8 +210,7 @@ def _build_homr_command(image_paths: list[Path]) -> list[str]:
         raise RuntimeError(
             "PDF OMR fallback requires 'homr' or 'uvx' to run homr[cpu] in an isolated environment."
         )
-    py_ver = f"{sys.version_info.major}.{sys.version_info.minor}"
-    return [uvx_bin, "--python", py_ver, "--from", "homr[cpu]==1.0.0", "homr", *resolved]
+    return [uvx_bin, "--from", "homr[cpu]==1.0.0", "homr", *resolved]
 
 
 def _run_homr_batch(image_paths: list[Path], work_dir: Path) -> list[Path]:
@@ -227,6 +270,8 @@ def stitch_musicxml_pages(
         title=title or f"{instrument.value.title()} Score"
     )
     merged_parts: list[music21.stream.Part] = []
+    active_ks: list[int | None] = []
+    active_ts: list[str | None] = []
     next_measure_num = 1
 
     for page_idx, xml_path in enumerate(page_xml_paths):
@@ -234,7 +279,20 @@ def stitch_musicxml_pages(
         page_parts = list(parsed.parts)
 
         while len(merged_parts) < len(page_parts):
-            merged_parts.append(music21.stream.Part(id=f"P{len(merged_parts) + 1}"))
+            new_part = music21.stream.Part(id=f"P{len(merged_parts) + 1}")
+            pad_ts_str = active_ts[0] if active_ts and active_ts[0] else "4/4"
+            pad_ql = Fraction(
+                music21.meter.TimeSignature(pad_ts_str).barDuration.quarterLength
+            ).limit_denominator(24)
+            for pad_num in range(1, next_measure_num):
+                pad_m = music21.stream.Measure(number=pad_num)
+                if pad_num == 1:
+                    pad_m.insert(0, music21.meter.TimeSignature(pad_ts_str))
+                pad_m.insert(0, music21.note.Rest(quarterLength=pad_ql))
+                new_part.append(pad_m)
+            merged_parts.append(new_part)
+            active_ks.append(None)
+            active_ts.append(None)
 
         page_measure_count = 0
         for p_idx, src_part in enumerate(page_parts):
@@ -247,6 +305,19 @@ def stitch_musicxml_pages(
                 if page_idx > 0 and m_offset == 0:
                     for redundant in list(m_copy.getElementsByClass(music21.clef.Clef)):
                         m_copy.remove(redundant)
+                    if active_ks[p_idx] is not None:
+                        for ks in list(m_copy.getElementsByClass(music21.key.KeySignature)):
+                            if ks.sharps is not None and int(ks.sharps) == active_ks[p_idx]:
+                                m_copy.remove(ks)
+                    if active_ts[p_idx] is not None:
+                        for ts in list(m_copy.getElementsByClass(music21.meter.TimeSignature)):
+                            if ts.ratioString == active_ts[p_idx]:
+                                m_copy.remove(ts)
+                for ks in m_copy.getElementsByClass(music21.key.KeySignature):
+                    if ks.sharps is not None:
+                        active_ks[p_idx] = int(ks.sharps)
+                for ts in m_copy.getElementsByClass(music21.meter.TimeSignature):
+                    active_ts[p_idx] = ts.ratioString
                 dst_part.append(m_copy)
 
         next_measure_num += max(1, page_measure_count)
@@ -307,12 +378,20 @@ def run_pdf_omr(
 ) -> tuple[music21.stream.Score, str, list[str]]:
     """Run PDF OMR (Audiveris CLI preferred when available, else batched homr) into a music21 Score."""
     pref = OmrBackend(omr_backend)
-    selected = resolve_omr_backend(pref)
+    audiveris_bin = _find_audiveris_executable() if pref != OmrBackend.HOMR else None
+    if pref == OmrBackend.AUDIVERIS and audiveris_bin is None:
+        raise RuntimeError(
+            "Audiveris OMR was requested, but 'audiveris' CLI was not found. "
+            "Install Audiveris or run with --omr-backend homr."
+        )
+    selected: Literal["audiveris", "homr"] = (
+        "audiveris" if (pref == OmrBackend.AUDIVERIS or audiveris_bin is not None) else "homr"
+    )
     warnings: list[str] = []
 
     if selected == "audiveris":
         try:
-            xml_paths = _run_audiveris_batch(pdf_path, work_dir)
+            xml_paths = _run_audiveris_batch(pdf_path, work_dir, audiveris_bin=audiveris_bin)
             return (
                 _finalize_omr_score(xml_paths, instrument, pdf_path.stem, warnings),
                 "audiveris",
