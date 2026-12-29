@@ -30,15 +30,15 @@ from transcribe_music.models import (
     TranscriptionConfig,
     TranscriptionResult,
 )
-from transcribe_music.score_utils import (
+from transcribe_music.score_utils import is_playable_chord
+from transcribe_music.storage import open_sqlite
+from transcribe_music.storage.catalog import CatalogStore, compute_job_hash
+from transcribe_music.theory import (
     GuitarTrackMeta,
     format_tuning_label,
     get_guitar_track_meta,
-    is_playable_chord,
     set_guitar_track_meta,
 )
-from transcribe_music.storage import open_sqlite
-from transcribe_music.storage.catalog import CatalogStore, compute_job_hash
 from transcribe_music.transcribe import omr_pdf as omr_mod
 from transcribe_music.transcribe.omr_pdf import render_pdf_pages
 
@@ -300,6 +300,11 @@ def test_export_atomic_rollback_and_guitar_meta(
         TranscriptionConfig(instrument=Instrument.PIANO, tuning="drop-d")
     with pytest.raises(ValueError, match="capo"):
         TranscriptionConfig(instrument=Instrument.GUITAR, capo=True)  # type: ignore[arg-type]
+    assert TranscriptionConfig(instrument=Instrument.CELLO, part=1).part == "1"  # ty: ignore[invalid-argument-type]
+    with pytest.raises(TypeError, match="part"):
+        TranscriptionConfig(instrument=Instrument.CELLO, part=True)  # ty: ignore[invalid-argument-type]
+    with pytest.raises(TypeError, match="title"):
+        TranscriptionConfig(instrument=Instrument.CELLO, title=123)  # ty: ignore[invalid-argument-type]
 
 
 def test_mxl_export_musescore_render_and_sqlite_migration(

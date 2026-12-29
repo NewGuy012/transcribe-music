@@ -10,13 +10,12 @@ import music21
 
 from transcribe_music.ingest._io import MAX_MEMBER_BYTES
 from transcribe_music.score_utils import (
-    GuitarTrackMeta,
     attach_guitar_techniques,
     build_fretted_element,
     fill_stream_rest_gaps,
     is_power_of_two,
-    set_guitar_track_meta,
 )
+from transcribe_music.theory import GuitarTrackMeta, set_guitar_track_meta
 
 _TAB_LINE_RE = re.compile(
     r"^\s*(?P<label>[A-Ga-g][#b]?\d?)\s*[:|]\s*(?P<body>[-0-9hHpPbBrRxX/\\~^()*.\s|]+)\s*$"

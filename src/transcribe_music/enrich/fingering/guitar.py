@@ -15,10 +15,12 @@ from transcribe_music.enrich.fingering.viterbi import (
 )
 from transcribe_music.models import FRETTED_INSTRUMENTS, INSTRUMENT_SPECS, Instrument
 from transcribe_music.score_utils import (
-    GuitarTrackMeta,
     element_midis,
     extract_tab_tags,
     prepare_playable_notes,
+)
+from transcribe_music.theory import (
+    GuitarTrackMeta,
     resolve_fretted_meta,
     set_guitar_track_meta,
 )

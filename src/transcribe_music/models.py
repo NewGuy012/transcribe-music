@@ -5,8 +5,14 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 from enum import StrEnum
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Literal
+
+try:
+    PACKAGE_VERSION = version("transcribe-music")
+except PackageNotFoundError:
+    PACKAGE_VERSION = "0.3.0"
 
 
 class Instrument(StrEnum):
@@ -78,6 +84,8 @@ class InstrumentSpec:
     transpose_semitones: int
     gm_programs: tuple[int, ...]
     open_string_midi: tuple[int, ...]  # Ordered string 1 (highest) -> string N (lowest)
+    keywords: tuple[str, ...] = ()
+    false_positive_keywords: tuple[str, ...] = ()
 
 
 INSTRUMENT_SPECS: dict[Instrument, InstrumentSpec] = {
@@ -89,6 +97,7 @@ INSTRUMENT_SPECS: dict[Instrument, InstrumentSpec] = {
         transpose_semitones=0,
         gm_programs=tuple(range(8)),
         open_string_midi=(),
+        keywords=("piano", "klavier", "pno", "keyboard", "rh", "lh", "right hand", "left hand"),
     ),
     Instrument.GUITAR: InstrumentSpec(
         display_name="Guitar",
@@ -98,6 +107,7 @@ INSTRUMENT_SPECS: dict[Instrument, InstrumentSpec] = {
         transpose_semitones=-12,
         gm_programs=tuple(range(24, 32)),
         open_string_midi=(64, 59, 55, 50, 45, 40),  # E4, B3, G3, D3, A2, E2
+        keywords=("guitar", "chitarra", "gitarre", "guitare", "gtr", "nylon", "steel"),
     ),
     Instrument.BASS: InstrumentSpec(
         display_name="Bass Guitar",
@@ -107,6 +117,21 @@ INSTRUMENT_SPECS: dict[Instrument, InstrumentSpec] = {
         transpose_semitones=-12,
         gm_programs=tuple(range(32, 40)),
         open_string_midi=(43, 38, 33, 28),  # G2, D2, A1, E1
+        keywords=(
+            "bass guitar",
+            "electric bass",
+            "acoustic bass",
+            "fretless bass",
+            "slap bass",
+            "e-bass",
+            "contrabass",
+            "double bass",
+            "basso",
+            "basse",
+            "bajo",
+            "bass",
+        ),
+        false_positive_keywords=("bassoon", "clarinet", "trombone", "tuba", "drum", "sax"),
     ),
     Instrument.VIOLIN: InstrumentSpec(
         display_name="Violin",
@@ -116,6 +141,7 @@ INSTRUMENT_SPECS: dict[Instrument, InstrumentSpec] = {
         transpose_semitones=0,
         gm_programs=(40,),
         open_string_midi=(76, 69, 62, 55),  # E5, A4, D4, G3
+        keywords=("violin", "violino", "violine", "violon", "vln", "vl"),
     ),
     Instrument.VIOLA: InstrumentSpec(
         display_name="Viola",
@@ -125,6 +151,19 @@ INSTRUMENT_SPECS: dict[Instrument, InstrumentSpec] = {
         transpose_semitones=0,
         gm_programs=(41,),
         open_string_midi=(69, 62, 55, 48),  # A4, D4, G3, C3
+        keywords=("viola", "bratsche", "alto", "vla"),
+        false_positive_keywords=(
+            "sax",
+            "clarinet",
+            "flute",
+            "voice",
+            "vocal",
+            "choir",
+            "trombone",
+            "horn",
+            "recorder",
+            "oboe",
+        ),
     ),
     Instrument.CELLO: InstrumentSpec(
         display_name="Cello",
@@ -134,6 +173,7 @@ INSTRUMENT_SPECS: dict[Instrument, InstrumentSpec] = {
         transpose_semitones=0,
         gm_programs=(42,),
         open_string_midi=(57, 50, 43, 36),  # A3, D3, G2, C2
+        keywords=("cello", "violoncello", "violoncelle", "vc"),
     ),
 }
 
@@ -215,8 +255,14 @@ class TranscriptionConfig:
         object.__setattr__(self, "transpose_semitones", int(self.transpose_semitones))
         object.__setattr__(self, "fit_range", bool(self.fit_range))
 
+        if isinstance(self.part, bool):
+            raise TypeError(f"part must be a string or integer, got {type(self.part).__name__}")
+        if isinstance(self.part, int):
+            object.__setattr__(self, "part", str(self.part))
         for attr in ("part", "title", "composer", "target_key", "tuning"):
             val = getattr(self, attr)
+            if val is not None and not isinstance(val, str):
+                raise TypeError(f"{attr} must be a string or None, got {type(val).__name__}")
             object.__setattr__(self, attr, (val.strip() or None) if isinstance(val, str) else None)
 
         if self.render_format is not None:

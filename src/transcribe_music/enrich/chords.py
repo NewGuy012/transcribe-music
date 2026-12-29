@@ -11,11 +11,13 @@ import music21
 
 from transcribe_music.models import ChordWindowMode, Instrument
 from transcribe_music.score_utils import (
-    _DIATONIC_PCS,
-    diatonic_pcs_for_fifths,
     element_midis,
     is_playable_note,
     iter_playable_notes,
+)
+from transcribe_music.theory import DIATONIC_PCS as _DIATONIC_PCS
+from transcribe_music.theory import (
+    diatonic_pcs_for_fifths,
     resolve_initial_key,
 )
 

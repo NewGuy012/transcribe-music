@@ -1,38 +1,17 @@
-"""Shared music21 stream, tuning/key/slicing, MuseScore, and playable-note utilities."""
+"""Shared music21 stream, slicing, MuseScore, grand-staff, and playable-note utilities."""
 
 from __future__ import annotations
 
 import copy
 import math
 import os
-import re
 import shutil
 import subprocess
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
-from typing import Literal
 
 import music21
-
-from transcribe_music.models import FRETTED_INSTRUMENTS, INSTRUMENT_SPECS, Instrument
-
-StepName = Literal["C", "D", "E", "F", "G", "A", "B"]
-_DIATONIC_PCS: dict[StepName, int] = {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}
-_KEY_SCALE_CACHE: dict[int, frozenset[int]] = {}
-
-
-def diatonic_pcs_for_fifths(fifths: int) -> frozenset[int]:
-    """Return the 7 diatonic pitch classes for a key signature fifths count (-7..7)."""
-    clamped = max(-7, min(7, fifths))
-    if (cached := _KEY_SCALE_CACHE.get(clamped)) is not None:
-        return cached
-    ks = music21.key.KeySignature(clamped)
-    alters = {ap.step: round(ap.alter) for ap in ks.alteredPitches}
-    pcs = frozenset((base_pc + alters.get(step, 0)) % 12 for step, base_pc in _DIATONIC_PCS.items())
-    _KEY_SCALE_CACHE[clamped] = pcs
-    return pcs
 
 
 def try_int(text: str | None) -> int | None:
@@ -111,126 +90,34 @@ def run_musescore(
         raise RuntimeError(f"MuseScore failed {fail_context}: {detail}")
 
 
-_TUNING_PRESETS: dict[Instrument, dict[str, tuple[int, ...]]] = {
-    Instrument.GUITAR: {
-        "standard": (64, 59, 55, 50, 45, 40),
-        "drop-d": (64, 59, 55, 50, 45, 38),
-        "double-drop-d": (62, 59, 55, 50, 45, 38),
-        "dadgad": (62, 57, 55, 50, 45, 38),
-        "open-g": (62, 59, 55, 50, 43, 38),
-        "open-d": (62, 57, 54, 50, 45, 38),
-        "open-e": (64, 59, 56, 52, 47, 40),
-        "eb": (63, 58, 54, 49, 44, 39),
-        "d-standard": (62, 57, 53, 48, 43, 38),
-    },
-    Instrument.BASS: {
-        "standard": (43, 38, 33, 28),
-        "drop-d": (43, 38, 33, 26),
-        "eb": (42, 37, 32, 27),
-        "d-standard": (41, 36, 31, 26),
-        "5-string": (43, 38, 33, 28, 23),
-    },
-}
-_TUNING_ALIASES: dict[str, str] = {
-    "dropd": "drop-d",
-    "e-flat": "eb",
-    "half-step-down": "eb",
-    "5string": "5-string",
-    "b-standard": "5-string",
-}
-_TUNING_TOKEN_RE = re.compile(r"^([A-Ga-g])([#b-]?)(-?\d+)$")
-_KEY_SPEC_RE = re.compile(r"^([A-Ga-g])([#b-]?)(?:\s*(minor|min|major|maj)|(m))?$", re.IGNORECASE)
-
-
-def parse_tuning_spec(spec: str, instrument: Instrument) -> tuple[int, ...]:
-    """Parse a tuning preset ('drop-d', 'dadgad') or low-to-high pitches into string 1..N MIDI."""
-    if instrument not in FRETTED_INSTRUMENTS:
-        raise ValueError(
-            f"Custom tuning is only supported for fretted instruments, got {instrument.value}"
-        )
-    raw = spec.strip()
-    if not raw:
-        raise ValueError("Tuning specification cannot be empty.")
-
-    preset_key = raw.lower().replace("_", "-").replace(" ", "-")
-    preset_key = _TUNING_ALIASES.get(preset_key, preset_key)
-    presets = _TUNING_PRESETS[instrument]
-    if preset_key in presets:
-        return presets[preset_key]
-
-    tokens = [tok for tok in re.split(r"(?<=\d)-|[\s,]+", raw) if tok]
-    if not (4 <= len(tokens) <= 8):
-        raise ValueError(
-            f"Unrecognized tuning {spec!r}. Expected a preset ({', '.join(sorted(presets))}) "
-            "or 4..8 low-to-high pitches with octaves (e.g. 'D2-A2-D3-G3-B3-E4')."
-        )
-
-    midis: list[int] = []
-    for tok in tokens:
-        m = _TUNING_TOKEN_RE.match(tok)
-        if not m:
-            raise ValueError(
-                f"Invalid pitch token {tok!r} in tuning {spec!r}. Expected pitch with octave (e.g. 'D2')."
-            )
-        step = m.group(1).upper()
-        acc = "-" if m.group(2).lower() == "b" else m.group(2)
-        octave = int(m.group(3))
-        midi = int(music21.pitch.Pitch(f"{step}{acc}{octave}").midi)
-        if not (0 <= midi <= 127):
-            raise ValueError(f"Tuning pitch {tok!r} is outside valid MIDI range 0..127.")
-        midis.append(midi)
-    return tuple(reversed(midis))
-
-
-def parse_key_spec(key_str: str) -> music21.key.Key:
-    """Parse a user key specification like 'G', 'Bb', 'F#m', or 'A minor' into a music21 Key."""
-    raw = key_str.strip()
-    m = _KEY_SPEC_RE.match(raw)
-    if not m:
-        raise ValueError(
-            f"Unrecognized musical key {key_str!r}. Examples: 'C', 'G', 'Bb', 'F#m', 'A minor'."
-        )
-    step = m.group(1).upper()
-    acc = "-" if m.group(2).lower() == "b" else m.group(2)
-    mode_raw = m.group(3) or m.group(4)
-    if m.group(4) == "M" and m.group(3) is None:
-        mode = "major"
-    elif mode_raw and mode_raw.lower() in {"m", "min", "minor"}:
-        mode = "minor"
-    else:
-        mode = "major"
-    key_obj = music21.key.Key(f"{step}{acc}", mode)
-    if key_obj.sharps is None or abs(int(key_obj.sharps)) > 7:
-        raise ValueError(
-            f"Unsupported key {key_str!r}: only standard key signatures (-7..7 accidentals) are supported."
-        )
-    return key_obj
-
-
 def _fix_slice_boundary_ties(kept: list[music21.stream.Measure]) -> None:
-    """Clear or mend dangling ties on the opening/closing notes of a sliced measure range."""
+    """Clear or mend dangling ties (including per-note ties in Chords) at slice boundaries."""
     for st in list(kept[0].getElementsByClass(music21.stream.Voice)) or [kept[0]]:
-        seen_start_pcs: set[tuple[int, ...]] = set()
+        seen_start_midis: set[int] = set()
         for el in iter_playable_notes(st):
-            sig = tuple(element_midis(el))
-            if el.tie is not None:
-                if el.tie.type == "stop" and sig not in seen_start_pcs:
-                    el.tie = None
-                elif el.tie.type == "continue" and sig not in seen_start_pcs:
-                    el.tie = music21.tie.Tie("start")
-            if el.tie is not None and el.tie.type in {"start", "continue"}:
-                seen_start_pcs.add(sig)
+            notes = [el] if isinstance(el, music21.note.Note) else list(el.notes)
+            for n in notes:
+                midi = int(n.pitch.midi)
+                if n.tie is not None:
+                    if n.tie.type == "stop" and midi not in seen_start_midis:
+                        n.tie = None
+                    elif n.tie.type == "continue" and midi not in seen_start_midis:
+                        n.tie = music21.tie.Tie("start")
+                if n.tie is not None and n.tie.type in {"start", "continue"}:
+                    seen_start_midis.add(midi)
     for st in list(kept[-1].getElementsByClass(music21.stream.Voice)) or [kept[-1]]:
-        open_pcs: set[tuple[int, ...]] = set()
+        open_midis: set[int] = set()
         for el in reversed(list(iter_playable_notes(st))):
-            sig = tuple(element_midis(el))
-            if el.tie is not None:
-                if el.tie.type == "start" and sig not in open_pcs:
-                    el.tie = None
-                elif el.tie.type == "continue" and sig not in open_pcs:
-                    el.tie = music21.tie.Tie("stop")
-            if el.tie is not None and el.tie.type in {"stop", "continue"}:
-                open_pcs.add(sig)
+            notes = [el] if isinstance(el, music21.note.Note) else list(el.notes)
+            for n in notes:
+                midi = int(n.pitch.midi)
+                if n.tie is not None:
+                    if n.tie.type == "start" and midi not in open_midis:
+                        n.tie = None
+                    elif n.tie.type == "continue" and midi not in open_midis:
+                        n.tie = music21.tie.Tie("stop")
+                if n.tie is not None and n.tie.type in {"stop", "continue"}:
+                    open_midis.add(midi)
 
 
 def slice_score_measures(
@@ -314,96 +201,29 @@ def slice_score_measures(
     return sliced
 
 
-@dataclass(frozen=True)
-class GuitarTrackMeta:
-    """Fretted-instrument tuning and capo metadata attached to a Part."""
-
-    open_string_midi: tuple[int, ...]  # Ordered string 1 (highest) -> string N (lowest)
-    capo_fret: int = 0
-
-
-def set_guitar_track_meta(part: music21.stream.Part, meta: GuitarTrackMeta) -> None:
-    """Persist tuning and capo metadata in a Part's editorial dictionary."""
-    part.editorial["guitar_meta"] = {
-        "open_string_midi": tuple(int(m) for m in meta.open_string_midi),
-        "capo_fret": max(0, int(meta.capo_fret)),
-    }
-
-
-def get_guitar_track_meta(part: music21.stream.Part) -> GuitarTrackMeta | None:
-    """Retrieve tuning and capo metadata from a Part's editorial dictionary if valid."""
-    raw = part.editorial.get("guitar_meta")
-    if not isinstance(raw, dict):
-        return None
-    strings = raw.get("open_string_midi")
-    if not isinstance(strings, (tuple, list)) or not strings:
-        return None
-    capo = int(raw.get("capo_fret", 0) or 0)
-    return GuitarTrackMeta(
-        open_string_midi=tuple(int(m) for m in strings),
-        capo_fret=max(0, capo),
-    )
-
-
-def resolve_fretted_meta(
-    part: music21.stream.Part | None,
-    instrument: Instrument,
-) -> GuitarTrackMeta:
-    """Return attached fretted tuning/capo metadata or instrument defaults."""
-    meta = get_guitar_track_meta(part) if part is not None else None
-    return meta or GuitarTrackMeta(open_string_midi=INSTRUMENT_SPECS[instrument].open_string_midi)
-
-
-def playable_midi_bounds(
-    instrument: Instrument,
-    meta: GuitarTrackMeta | None = None,
-) -> tuple[int, int]:
-    """Return sounding (midi_min, midi_max) bounds accounting for custom tuning/capo."""
-    spec = INSTRUMENT_SPECS[instrument]
-    if instrument in FRETTED_INSTRUMENTS and meta is not None:
-        return (
-            min(meta.open_string_midi) + meta.capo_fret,
-            max(meta.open_string_midi) + meta.capo_fret + 24,
-        )
-    return spec.midi_min, spec.midi_max
-
-
-def midi_label(midi: int) -> str:
-    """Format a MIDI note number with standard 'b' flats (e.g. 'Eb2')."""
-    return music21.pitch.Pitch(midi=midi).nameWithOctave.replace("-", "b")
-
-
-def format_tuning_label(open_string_midi: tuple[int, ...]) -> str:
-    """Format open string MIDI values (string 1..N) low-to-high, e.g. 'E2-A2-D3-G3-B3-E4'."""
-    return "-".join(midi_label(m) for m in reversed(open_string_midi))
-
-
 def opening_container(part: music21.stream.Part) -> music21.stream.Stream:
     """Return Measure 1 of a measured Part, or the Part itself when unmeasured."""
     return part.getElementsByClass(music21.stream.Measure).first() or part
 
 
-def resolve_initial_key(
-    score: music21.stream.Score,
-    first_ks: music21.key.KeySignature | None,
-) -> music21.key.Key:
-    """Resolve an explicit or analyzed music21 Key consistent with `first_ks`."""
-    if isinstance(first_ks, music21.key.Key):
-        return first_ks
+def to_sounding_score(score: music21.stream.Score) -> music21.stream.Score:
+    """Convert `score` to sounding pitch only when a part is transposing."""
+    needs_shift = False
+    for part in score.parts:
+        if part.atSoundingPitch is False:
+            needs_shift = True
+            break
+        inst = part.recurse().getElementsByClass(music21.instrument.Instrument).first()
+        tr = getattr(inst, "transposition", None) if inst is not None else None
+        if tr is not None and getattr(tr, "semitones", 0) != 0:
+            needs_shift = True
+            break
+    if not needs_shift:
+        return score
     try:
-        analyzed = score.analyze("key")
-        if isinstance(analyzed, music21.key.Key) and (
-            first_ks is None
-            or (
-                analyzed.sharps is not None
-                and first_ks.sharps is not None
-                and int(analyzed.sharps) == int(first_ks.sharps)
-            )
-        ):
-            return analyzed
+        return score.toSoundingPitch()
     except (music21.exceptions21.Music21Exception, ValueError, TypeError):
-        pass
-    return first_ks.asKey() if first_ks is not None else music21.key.Key("C")
+        return score
 
 
 def build_fretted_element(
@@ -648,6 +468,42 @@ def align_grand_staff_measures(
             pad_m.insert(0, copy.deepcopy(ts))
         pad_m.insert(0, music21.note.Rest(quarterLength=bar_ql))
         shorter.append(pad_m)
+
+
+def ensure_piano_grand_staff(
+    score: music21.stream.Score,
+    rh_src: music21.stream.Part,
+    lh_src: music21.stream.Part,
+    *,
+    force_replace_clef: bool = False,
+    replace_existing_parts: bool = False,
+) -> tuple[music21.stream.PartStaff, music21.stream.PartStaff]:
+    """Attach RH/LH as aligned PartStaffs inside a braced Piano StaffGroup."""
+    rh = ensure_part_staff(rh_src, "P1-Staff1", part_name="Piano")
+    lh = ensure_part_staff(lh_src, "P1-Staff2", part_name="Piano")
+    if force_replace_clef or not replace_existing_parts:
+        for staff_idx, staff in enumerate((rh, lh)):
+            replace_or_insert_initial_clef(
+                staff,
+                make_clef("grand", staff_idx),
+                force_replace=force_replace_clef,
+            )
+    align_grand_staff_measures(rh, lh)
+    if replace_existing_parts and (rh is not rh_src or lh is not lh_src):
+        for old_p in list(score.parts):
+            score.remove(old_p)
+        score.insert(0, rh)
+        score.insert(0, lh)
+    elif not replace_existing_parts:
+        score.insert(0, rh)
+        score.insert(0, lh)
+    for sg in list(score.getElementsByClass(music21.layout.StaffGroup)):
+        if getattr(sg, "symbol", None) == "brace":
+            score.remove(sg)
+    score.insert(
+        0, music21.layout.StaffGroup([rh, lh], name="Piano", symbol="brace", barTogether=True)
+    )
+    return rh, lh
 
 
 def make_clef(spec_clef: str, staff_idx: int = 0) -> music21.clef.Clef:

@@ -55,9 +55,12 @@ def test_end_to_end_mxl_concerto_cache_and_pdf_fallback(
     assert [h.findtext("root/root-step") for h in root.findall(".//harmony")] == ["D", "A"]
 
     out_xml.unlink()
+    mxl_copy = tmp_path / "haydn_sample_copy.mxl"
+    mxl_copy.write_bytes(mxl_path.read_bytes())
     out_xml_2 = tmp_path / "haydn_cello_cached.musicxml"
-    res2 = convert_music(mxl_path, Instrument.CELLO, output_path=out_xml_2, config=cfg)
+    res2 = convert_music(mxl_copy, Instrument.CELLO, output_path=out_xml_2, config=cfg)
     assert res2.cached is True and res2.job_hash == res1.job_hash and out_xml_2.exists()
+    assert res2.source_ref == str(mxl_copy)
 
     pdf_path = write_pdf_file(tmp_path / "guitar_piece.pdf")
 

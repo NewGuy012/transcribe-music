@@ -36,13 +36,8 @@ from transcribe_music.models import (
     TranscriptionConfig,
 )
 from transcribe_music.pipeline import convert_music
-from transcribe_music.score_utils import (
-    extract_tab_tags,
-    format_tuning_label,
-    parse_key_spec,
-    parse_tuning_spec,
-    slice_score_measures,
-)
+from transcribe_music.score_utils import extract_tab_tags, slice_score_measures
+from transcribe_music.theory import format_tuning_label, parse_key_spec, parse_tuning_spec
 from transcribe_music.transcribe.omr_pdf import run_pdf_omr
 from transcribe_music.transcribe.part_selector import (
     _score_part_for_instrument,
@@ -401,6 +396,31 @@ def test_tuning_key_measure_slice_and_range_fit() -> None:
     assert len(unnum_bars) == 2
     assert unnum_bars[0].getElementsByClass(music21.stream.Voice)[1].notes[0].tie is None
     assert unnum_bars[1].getElementsByClass(music21.stream.Voice)[0].notes[0].tie is None
+
+    # Per-note chord ties are also mended at slice boundaries
+    s_ch_tie = music21.stream.Score()
+    p_ch_tie = music21.stream.Part()
+    cm1 = music21.stream.Measure(number=1)
+    ch1 = music21.chord.Chord(["C4", "E4"])
+    ch1.notes[0].tie = music21.tie.Tie("stop")
+    ch1.notes[1].tie = music21.tie.Tie("start")
+    cm1.append(ch1)
+    cm2 = music21.stream.Measure(number=2)
+    ch2 = music21.chord.Chord(["C4", "E4"])
+    ch2.notes[0].tie = music21.tie.Tie("start")
+    ch2.notes[1].tie = music21.tie.Tie("stop")
+    cm2.append(ch2)
+    p_ch_tie.append([cm1, cm2])
+    s_ch_tie.insert(0, p_ch_tie)
+    ch_bars = list(
+        slice_score_measures(s_ch_tie, 1, 2).parts[0].getElementsByClass(music21.stream.Measure)
+    )
+    c0 = ch_bars[0].getElementsByClass(music21.chord.Chord)[0]
+    c1 = ch_bars[1].getElementsByClass(music21.chord.Chord)[0]
+    assert c0.notes[0].tie is None
+    assert c0.notes[1].tie is not None and c0.notes[1].tie.type == "start"
+    assert c1.notes[0].tie is None
+    assert c1.notes[1].tie is not None and c1.notes[1].tie.type == "stop"
 
     # Slicing measures carries forward active attributes (including from pickup measure 0)
     s_src = make_concerto_score()
@@ -856,6 +876,30 @@ def test_piano_grand_staff_partstaff_export_per_pitch_ties_and_key_inference(
         if n.find("rest") is None
     }
     assert ("G", "1") in alters and ("A", "-1") not in alters
+
+    # --key on keyless E-major GP5 infers E major first, so --key G shifts +3 (not -5)
+    emaj_to_g_xml = tmp_path / "emaj_to_g.musicxml"
+    convert_music(
+        emaj_gp5,
+        Instrument.GUITAR,
+        output_path=emaj_to_g_xml,
+        config=TranscriptionConfig(instrument=Instrument.GUITAR, target_key="G", use_cache=False),
+    )
+    emaj_g_root = ET.parse(emaj_to_g_xml).getroot()
+    assert int(emaj_g_root.findtext(".//measure[1]/attributes/key/fifths") or "0") == 1
+    m1_notes = [n for n in emaj_g_root.findall(".//measure[1]/note") if n.find("rest") is None]
+    first_chord = [m1_notes[0]]
+    for n in m1_notes[1:]:
+        if n.find("chord") is None:
+            break
+        first_chord.append(n)
+    first_chord_pcs = {
+        music21.pitch.Pitch(
+            f"{n.findtext('pitch/step')}{'-' if n.findtext('pitch/alter') == '-1' else ('#' if n.findtext('pitch/alter') == '1' else '')}{n.findtext('pitch/octave')}"
+        ).pitchClass
+        for n in first_chord
+    }
+    assert first_chord_pcs == {7, 11, 2}  # G major triad (E major +3 semitones)
 
     # True C-major GP5 must remain at fifths=0
     c_maj_chords = (

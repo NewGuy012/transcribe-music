@@ -18,19 +18,21 @@ from transcribe_music.models import (
     PartInfo,
 )
 from transcribe_music.score_utils import (
-    GuitarTrackMeta,
     align_grand_staff_measures,
     element_midis,
     ensure_part_staff,
     fill_stream_rest_gaps,
-    get_guitar_track_meta,
     iter_playable_notes,
     make_clef,
+    replace_or_insert_initial_clef,
+    to_frac,
+)
+from transcribe_music.theory import (
+    GuitarTrackMeta,
+    get_guitar_track_meta,
     midi_label,
     playable_midi_bounds,
-    replace_or_insert_initial_clef,
     resolve_fretted_meta,
-    to_frac,
 )
 
 _INSTRUMENT_KEYWORDS: dict[Instrument, tuple[str, ...]] = {

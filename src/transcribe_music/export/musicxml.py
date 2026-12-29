@@ -25,7 +25,6 @@ from transcribe_music.models import (
     RenderFormat,
 )
 from transcribe_music.score_utils import (
-    GuitarTrackMeta,
     align_grand_staff_measures,
     coerce_to_score,
     ensure_part_staff,
@@ -34,11 +33,11 @@ from transcribe_music.score_utils import (
     make_clef,
     mark_tie,
     replace_or_insert_initial_clef,
-    resolve_fretted_meta,
     run_musescore,
     to_frac,
     try_int,
 )
+from transcribe_music.theory import GuitarTrackMeta, resolve_fretted_meta
 
 
 @dataclass(frozen=True)

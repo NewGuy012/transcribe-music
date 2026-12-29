@@ -19,15 +19,14 @@ from transcribe_music.ingest._io import (
 )
 from transcribe_music.models import INSTRUMENT_SPECS, Instrument
 from transcribe_music.score_utils import (
-    GuitarTrackMeta,
     attach_guitar_techniques,
     build_fretted_element,
     element_midis,
     is_power_of_two,
     mark_tie,
-    set_guitar_track_meta,
     try_int,
 )
+from transcribe_music.theory import GuitarTrackMeta, set_guitar_track_meta
 
 _NOTE_VALUE_QL: dict[str, Fraction] = {
     "Whole": Fraction(4, 1),

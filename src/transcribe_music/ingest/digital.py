@@ -22,12 +22,11 @@ from transcribe_music.models import PartInfo, ScoreInspection
 from transcribe_music.score_utils import (
     coerce_to_score,
     element_midis,
-    format_tuning_label,
-    get_guitar_track_meta,
     iter_playable_notes,
     run_musescore,
     run_subprocess,
 )
+from transcribe_music.theory import format_tuning_label, get_guitar_track_meta
 
 MUSICXML_EXTENSIONS = frozenset({".musicxml", ".xml", ".mxl"})
 NATIVE_M21_EXTENSIONS: dict[str, str] = {

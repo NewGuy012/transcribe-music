@@ -14,12 +14,8 @@ from transcribe_music.enrich.chords import annotate_chords
 from transcribe_music.enrich.fingering import apply_fingering_with_meta
 from transcribe_music.export.musicxml import export_musicxml
 from transcribe_music.models import ChordWindowMode, GuitarStaffMode, Instrument
-from transcribe_music.score_utils import (
-    GuitarTrackMeta,
-    build_fretted_element,
-    extract_tab_tags,
-    set_guitar_track_meta,
-)
+from transcribe_music.score_utils import build_fretted_element, extract_tab_tags
+from transcribe_music.theory import GuitarTrackMeta, set_guitar_track_meta
 
 
 def test_chord_recognition_viterbi_and_ensemble_reference(tmp_path: Path) -> None:
